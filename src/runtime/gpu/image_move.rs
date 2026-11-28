@@ -29,7 +29,7 @@ use std::sync::{Mutex, MutexGuard};
 #[cfg(feature = "diagnostics")]
 use crate::log::log_info;
 #[cfg(feature = "diagnostics")]
-use crate::runtime::bridge::stream;
+use crate::runtime::gpu::stream_capture as stream;
 
 #[derive(Clone, Copy)]
 struct PendingCopy {

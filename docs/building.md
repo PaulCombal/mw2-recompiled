@@ -69,7 +69,7 @@ before the guest code it depends on is generated.
 | `--title sp\|mp` | `sp` (default): `default.xex`, the campaign and special ops. `mp`: `default_mp.xex`, the multiplayer. Each has its own recompiled tree, switch tables, recompiler config and build directory |
 | `--tu <path>` | the title update: its package, or a folder holding its files. Needed until `mw2/update/` has them |
 | `--tu0` | builds the disc's own executables, without the update; see [The disc version](#the-disc-version) |
-| `--release` | builds without diagnostics (the `diagnostics` feature off); the release game and the launcher compile no C++, and on Linux link no C++ library; adds `-release` to the build directory; the guest code writes the return address only where a hook or a kernel import can read it (XenonRecomp's `--minimal-lr`, from the functions of the title's table in `runtime/title.h`), where a diagnostics build writes it at every call for the pacing trace's walk of guest frames |
+| `--release` | builds without diagnostics (the `diagnostics` feature off); adds `-release` to the build directory; the guest code writes the return address only where a hook or a kernel import can read it (XenonRecomp's `--minimal-lr`, from the functions of the title's table in `src/title.toml`), where a diagnostics build writes it at every call for the pacing trace's walk of guest frames |
 | `--windows` | cross-compiles for Windows with llvm-mingw; the build directory becomes `build-win...` and the executable `mw2.exe` |
 | `--llvm-mingw <dir>` | the unpacked [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) release, required by `--windows`; `LLVM_MINGW` in the environment names it too |
 | `--iso <path>` | the disc image; `MW2_ISO` in the environment names it too. Without one, `mw2/tu0/default.xex` and `mw2/tu0/default_mp.xex` are enough to build, and no game data is extracted |
@@ -96,13 +96,13 @@ again, into `target/`.
 | file | what |
 |---|---|
 | `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml` | the package, the target CPU, the linker, and the compiler version |
-| `build.rs` | compiles the game's C++ with clang and gives rustc its link line |
+| `build.rs` | writes the guest address table as Rust and gives rustc its link line |
 | `src/main.rs` | the executable's `main`, which hands the command line to `src/runtime/run.rs`, the run from start to end |
 | `src/runtime/` | the runtime's modules |
 | `src/runtime/gpu/` | the renderer ([The renderer](#the-renderer)) |
 | `src/guest.rs` | what a hook sees of the guest: registers, memory, functions, `guest_hook!` |
 | `src/hooks/` | the hooks |
-| `src/title.rs` | `runtime/title.h` as Rust, written by `build.rs` |
+| `src/title.rs` | `src/title.toml` as Rust, written by `build.rs` |
 | `src/env.rs`, `src/log.rs` | the switches and the log, through the C library and `stderr` |
 | `generated`, `generated.title` | the link to the guest code in use, and its title and version (gitignored) |
 | `xtask/` | the build from the disc to the executables ([cargo xtask](#cargo-xtask)) |
@@ -111,15 +111,13 @@ again, into `target/`.
 | `rustfmt.toml` | the width for `cargo fmt`; `rustfmt` and `clippy` come with the pinned toolchain |
 
 Generating has to come first: cargo reads the crates before any `build.rs` runs,
-so a `build.rs` cannot make them. `build.rs` compiles the game's C++, in this link
-order: the GPU capture (`runtime/gpu/stream_capture.cpp`) and `runtime/rust_calls.cpp`,
-through which the Rust calls it, both diagnostics only; a player's build compiles none.
-It compiles them with clang-18
-(llvm-mingw's for Windows) run with fixed flags and nothing from the environment,
-`-O3`, `gnu++20`, `-march` and ThinLTO, and the definitions and
-include folders these files use. A file is compiled again only when it, a header it
-includes (clang's depfile) or its flags changed, as many at a time as cargo gives
-jobs; clang's warnings come out as cargo's. A Linux build links the loader by name
+so a `build.rs` cannot make them. The game compiles no C++. `build.rs` writes this
+title's table of `src/title.toml` as Rust, checks the image the guest code was
+recompiled from and SDL's build, and gives the link its arguments. A Linux build
+exports the recompiled `sub_X` functions and nothing else (`--dynamic-list`), so that
+a backtrace names the guest call stack while no global of a library linked in, such
+as SDL's, is bound in place of the system's own by a library loaded later. A Linux
+build links the loader by name
 (`-lvulkan`), and `build.rs` first links an empty program against it, so that a machine
 without `libvulkan.so` stops with the package to install. A Windows build links
 `vulkan-1.dll`, whose import library `shaders/build.rs` makes with llvm-mingw's
@@ -140,11 +138,8 @@ Three things hold this together:
   code's weak one, so the game would link and run the original function.
   `xtask/src/check_hooks.rs` fails the build for a hook that did not win, and
   counts them.
-- **The linker is clang-18's lld**, named in `.cargo/config.toml`. Otherwise rustc
-  brings its own, on a newer LLVM than the one that compiled the C++, and that
-  would do its ThinLTO. rustc does not take part in ThinLTO: its code arrives as
-  machine code. It has to be lld in every build, ThinLTO or not: rustc puts its
-  system libraries ahead of `link.rsp`, among them `-lgcc_s`, whose linker script
+- **The linker is clang-18 with lld**, named in `.cargo/config.toml` and `build.rs`.
+  It has to be lld: rustc puts its system libraries ahead of `link.rsp`, among them `-lgcc_s`, whose linker script
   brings the `libgcc.a` that `-nodefaultlibs` would otherwise leave out. lld takes
   them in any order.
 - **A target folder holds one title.** The two titles' crates have the same path,
@@ -158,7 +153,7 @@ Rust's own start, which installs signal handlers and ignores SIGPIPE.
 A hook is written like this, and `src/hooks/` has `deny(unsafe_code)` over it:
 
 ```rust
-#[cfg(T_DB_StartStream)]                    // in hooks/mod.rs: set when title.h has the entry
+#[cfg(T_DB_StartStream)]                    // in hooks/mod.rs: set when title.toml has the entry
 guest_hook!(T_DB_StartStream, |ctx, memory| {
     let name = memory.u32_at(T_DATA_DB_Load).wrapping_add(8);
     log_info!("fastfiles: %s", memory.text(name));
@@ -166,8 +161,8 @@ guest_hook!(T_DB_StartStream, |ctx, memory| {
 });
 ```
 
-- `runtime/title.h` is the one table. A name that is not in this build's block
-  has no `cfg`, and a `cfg` of a name in no block warns.
+- `src/title.toml` is the one table. A name that is not in this build's table
+  has no `cfg`, and a `cfg` of a name in no table warns.
 - A log line is printf: `log_warn!` checks the format against its arguments when
   it compiles, and the C library formats it, so that `%g` and a `%s` of the guest's
   bytes read as C's do. It supports `%g`, `%.2f`, `%s`, `%.64s`, `%d`, `%u`,
@@ -186,29 +181,19 @@ guest_hook!(T_DB_StartStream, |ctx, memory| {
 - No hook may panic. A panic aborts here, by `panic = "abort"`, which `main.rs`
   refuses to compile without, and `cargo build` (without `--release`) is the way to
   have this crate's `debug_assert!`s, overflow checks and `guest_hook!`'s check of
-  the guest's stack, with the guest code and the C++ as optimised as ever. The
-  result is `target/debug/mw2`.
+  the guest's stack, with the guest code as optimised as ever. The result is
+  `target/debug/mw2`.
 
-The runtime is Rust; the C++ beside it is the GPU capture and the glue the Rust calls
-it through, both diagnostics only. A player's build compiles no C++: the guest code and the
-kernel stubs are Rust.
+The runtime is Rust, and so are the guest code and the kernel stubs.
 
 - A module is `src/runtime/<name>.rs`, safe code under `deny(unsafe_code)`. What is
   the system's or a C library's is unsafe by nature and kept to itself:
   `guest_memory`, `platform`, `windows`, `install/spawn`, `cpu_level`, `crash`,
   `fault_text`, `watchpoint`, `scan`, `online/udp` and `online/steam/client`.
-  `exports.rs` gives the `extern "C"` functions the C++ and the recompiled code call,
-  and turns C's pointers into safe types.
-- Neither language frees what the other made. Text crosses as a C string the callee
-  reads during the call, and bytes go back into a buffer the caller reserves
-  (`mw2_cp_save` in `src/runtime/gpu/exports.rs`).
-- The Rust calls the GPU capture through `runtime/rust_calls.cpp` and
-  `src/runtime/bridge.rs`; the capture calls back through
-  `src/runtime/gpu/exports.rs`.
+  `exports.rs` gives the `extern "C"` functions the recompiled code calls, and turns
+  C's pointers into safe types.
 - `src/log.rs` writes a line whole, with one `fprintf`, to the C library's stderr,
-  where the C++'s lines go too. `runtime/log.h` takes `MW2_LOG_TIME`'s stamp from
-  `src/log.rs`, so both count from the same moment, and `MW2_LOGGING=OFF` silences
-  both.
+  and `MW2_LOGGING=OFF` compiles every line to nothing.
 - A log line and a line of a file go through printf, from `log_info!` and
   `format_text!`, with the format checked against the arguments as it compiles. A
   route's numbers are read by `sscanf`, in `scan.rs`. The launcher reads the log for
@@ -223,9 +208,8 @@ kernel stubs are Rust.
   `cmake/sdl.cmake` as its toolchain file (`cmake/sdl-mingw-w64.cmake` for Windows,
   both named in `.cargo/config.toml`): clang, only the static library, and the options
   the game needs. The launcher depends on the same `sdl3-sys`, so one SDL is built
-  for both in a build folder's target folder. The C++ `build.rs` compiles takes its
-  headers from that build, and rustc links it, with what it asks for. Unlike the rest of the C, it is compiled
-  without ThinLTO. `sdl3-sys` builds it once in a target folder and
+  for both in a build folder's target folder, and rustc links it, with what it asks
+  for. `sdl3-sys` builds it once in a target folder and
   never again, so `build.rs` stops a build whose toolchain files or llvm-mingw
   changed since.
   `cargo clean -p sdl3-sys` builds it again, as a newly installed development package
@@ -254,11 +238,10 @@ Rust code that builds these crates needs `panic = "abort"` and
 own settings do not apply. The one feature is `diagnostics` (on by default): the traces, dumps, statistics, end-of-run
 reports, the stutter detector and pacing timeline, the flash hunt, the write
 watchpoint and the headless harness (walker, input script, run deadlines,
-watchdog); without it every diagnostic switch is off whatever the environment says,
-and the game links no C++ library. `MW2_BUILD_DIR`, `MW2_VERSION` and
-`MW2_RELEASE_TAG` pass the rest of what `cargo xtask` decides, and `MW2_LOGGING`,
-`MW2_LTO` and `MW2_LTO_CACHE` in the environment are
-the build's options ([Build options](#build-options)).
+watchdog) and the GPU capture; without it every diagnostic switch is off whatever
+the environment says. `MW2_BUILD_DIR`, `MW2_VERSION` and `MW2_RELEASE_TAG` pass the
+rest of what `cargo xtask` decides, and `MW2_LOGGING` in the environment is the
+build's option ([Build options](#build-options)).
 `cargo xtask` also passes `--remap-path-prefix`, mapping the toolchain's
 `lib/rustlib/src/rust` to `/rustc/<commit>`: with rustup's `rust-src` component
 installed (an IDE adds it) rustc would otherwise write the local path, home folder
@@ -277,9 +260,7 @@ and pipeline library and the state every pipeline starts from (`shader_build.rs`
 the marker the launcher's compile pass leaves (`marker.rs`). The game and the
 launcher's compile pass call it directly, so both build every shader the same way. The
 crate's log lines go to the game's log (`mw2_shaders::set_log`). The GPU
-capture (`runtime/gpu/stream_capture.cpp`, diagnostics) is C++, which the Rust calls
-through `runtime/rust_calls.cpp` (`src/runtime/bridge.rs`, `gpu` and `stream`) and
-which calls back through `src/runtime/gpu/exports.rs`.
+capture is `src/runtime/gpu/stream_capture.rs` (diagnostics).
 
 The renderer uses `ash` for Vulkan, linked to the loader by name (`vulkan`, or
 `vulkan-1` on Windows, whose import library `shaders/build.rs` makes). `build.rs` stops
@@ -319,7 +300,7 @@ the disc's executables at install time ([The launcher](#the-launcher)).
 carries the version: the image and a game folder in `mw2/tu0/`, the configs
 `config/MW2.tu0.toml` and `config/MW2MP.tu0.toml`, the trees `ppc_tu0_rs/` and
 `ppc_mp_tu0_rs/`, and `-tu0` on the build directory. `build.rs` takes the disc's
-blocks of `runtime/title.h` and sets the cfg `mw2_version_tu0`, and so does the
+tables of `src/title.toml` and sets the cfg `mw2_version_tu0`, and so does the
 launcher's `build.rs`, from the `MW2_VERSION` that `cargo xtask` sets.
 
     cargo xtask build --title mp --tu0
@@ -329,7 +310,7 @@ launcher's `build.rs`, from the `MW2_VERSION` that `cargo xtask` sets.
 the disc's multiplayer would load a `patch_mp.ff` it found. The installer
 works with this version, which is the one a player can install.
 
-The two versions' configs and blocks in `title.h` hold the same functions,
+The two versions' configs and tables in `title.toml` hold the same functions,
 found in the other executable by their instructions with the address-bearing
 fields masked out, and the same data, found by what the same instructions of a
 matched function form. The multiplayer's client state is 0x200 larger in the
@@ -360,8 +341,6 @@ Environment variables the build scripts read, `ON` or `OFF` for a flag (off is a
 | option | default | effect |
 |---|---|---|
 | `MW2_LOGGING` | `ON` | `OFF` compiles out every log line of the game and the launcher, warnings included |
-| `MW2_LTO` | `ON` | ThinLTO for the C++ `build.rs` compiles ([Optimisation](#optimisation)) |
-| `MW2_LTO_CACHE` | `<build>/lto-cache` | where the linker keeps ThinLTO's results for the next link |
 | `MW2_VERSION` | `tu6` | set by `cargo xtask` (`tu0` with `--tu0`): which executables in `mw2/` the launcher installs, by their SHA-256; with `tu0` the launcher installs the disc as it is |
 
 The game is compiled for x86-64-v2 ([Optimisation](#optimisation)).
@@ -379,23 +358,12 @@ build script, which any change to its sources runs again.
 
 ### Optimisation
 
-ThinLTO optimises the C++ `build.rs` compiles into the game (the GPU capture and
-`rust_calls.cpp`, diagnostics only). Nothing is built with a profile.
+The game is built without a profile and without LTO across its crates.
 
-- **ThinLTO** (`MW2_LTO`). Every file is compiled to LLVM bitcode, and the
-  link optimises across them: a function inlined into another file's loop,
-  code nothing calls dropped. A relink reuses the work of the
-  files that did not change (`lto-cache/` in the build folder, or
-  `MW2_LTO_CACHE`): a result is keyed by everything that went into it, so one
-  taken from the cache is the one the link would have made.
-- **x86-64-v2** (`-march` in `build.rs`, `target-cpu` in `.cargo/config.toml`).
-  Below SSSE3 every big-endian vector load, store and permute of the recompiled
-  code becomes sixteen byte moves. `src/runtime/cpu_level.rs` tells a player
-  whose processor lacks the level.
-
-The C++'s ThinLTO does not reach the Rust: the guest code, the runtime and the
-renderer arrive at the link as machine code, without a profile and without LTO
-across the Rust crates.
+- **x86-64-v2** (`target-cpu` in `.cargo/config.toml`). Below SSSE3 every
+  big-endian vector load, store and permute of the recompiled code becomes sixteen
+  byte moves. `src/runtime/cpu_level.rs` tells a player whose processor lacks the
+  level.
 
 See [performance.md](performance.md) for what each optimisation gains and the ones not used.
 
@@ -743,11 +711,11 @@ report from it, NO deletes it.
 
 `cargo xtask build --windows --title mp --release --llvm-mingw <dir>` produces
 `build-win-mp-release/mw2.exe`: cargo builds for `x86_64-pc-windows-gnullvm`, with
-llvm-mingw's clang as `build.rs`'s compiler and the linker, against the UCRT, and
+llvm-mingw's clang as the linker, against the UCRT, and
 SDL built with `cmake/sdl-mingw-w64.cmake` as its toolchain. XenonRecomp itself is built
 with the host's clang-18. The executable needs nothing beside it:
 
-- the C++ runtime, Rust's and threads are linked statically;
+- Rust's runtime, its unwinder and threads are linked statically;
 - `vulkan-1.dll` comes with the GPU driver, so `shaders/build.rs` makes an import
   library of the one entry ash links, `vkGetInstanceProcAddr`, with llvm-mingw's
   `dlltool`, for the game, the launcher and `translate-shader`;
@@ -792,7 +760,6 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `config/MW2.toml`, `config/MW2MP.toml` | recompiler config, campaign and multiplayer; `*.tu0.toml` for the disc version |
 | `ppc_rs/`, `ppc_mp_rs/` | generated Rust and the kernel stubs (`kernel_stubs.rs`) (gitignored) |
 | `src/` | the host runtime ([The runtime](#the-runtime)) |
-| `runtime/` | the game's C++ beside the Rust (diagnostics), its headers, and the address table |
 | `tools/` | generators, reverse-engineering scripts, capture helpers |
 | `tools/routes/` | recorded walks and flights for `MW2_WALK_PATH` and `MW2_FLY_PATH` |
 | `launcher/` | the launcher, a cargo binary: install, starting the game, custom maps ([The launcher](#the-launcher)) |
@@ -809,7 +776,8 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `src/guest.rs`, `src/runtime/guest_memory.rs` | guest pointers, big-endian values, the address space |
 | `src/env.rs`, `src/log.rs`, `src/runtime/settings.rs` | the switch readers, the log, the `.env` file |
 | `src/runtime/platform.rs`, `windows.rs` | what Linux and Windows spell differently |
-| `src/title.rs` | the guest addresses of `runtime/title.h` for this build |
+| `src/title.rs` | the guest addresses of `src/title.toml` for this build |
+| `src/title.toml` | the guest addresses the runtime names, per executable; read by `build.rs` and `cargo xtask` with `xtask/src/title_table.rs` |
 | `src/runtime/install/` | a player's start: the executable check (on the `install` crate), the hand-over to the launcher |
 | `src/runtime/kernel/` | kernel and XAM imports: memory, objects and waits, threads, files, content and profile, input, networking, video, audio and the XMA decoder's contexts |
 | `src/runtime/online/` | the online services (`lan`, `server`, `steam`), chosen as the game starts |
@@ -826,11 +794,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `src/runtime/report.rs` | `MW2_REPORT=1`: the driver's name and a run's performance summary, for a bug report; the GPU's own busy time comes from `src/runtime/gpu/vulkan/gpu_time.rs` |
 | `src/runtime/crash.rs`, `watchpoint.rs` | the fault handler, the write watchpoint |
 | `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), the network version (`network_version.rs`), and the security fixes ([security.md](security.md)) |
-| `runtime/title.h` | the guest addresses the runtime names, per executable |
-| `runtime/exports.list` | the symbols the Linux executable exports: the recompiled functions alone, so a backtrace names the guest call stack |
-| `runtime/rust_calls.cpp` | the Rust's calls into the GPU capture (`src/runtime/bridge.rs`), diagnostics only |
-| `runtime/gpu/stream_capture.*` | the GPU capture (diagnostics) |
-| `runtime/*.h`, `gpu/*.h`, `kernel/*.h` | the headers those files include: the Rust's functions they call (`crash.h`, `log.h`, `gpu/internal.h`, `gpu/memory_watch.h`, `image_move.h`), guest memory (`guest.h`, `guest_memory.h`, `kernel/physical.h`), the switches (`env.h`, `diagnostics.h`, `counter.h`) and the GPU capture's (`gpu/stream_capture.h`) |
+| `src/runtime/gpu/stream_capture.rs`, `src/runtime/gpu_replay.rs` | the GPU capture and its replay (diagnostics) |
 
 ### Tools
 

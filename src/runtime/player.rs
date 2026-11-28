@@ -9,7 +9,7 @@
 //
 // The address chain is the one the title's own `viewpos` command walks (sub_821237C0 in
 // the multiplayer), which is the only place in the image that turns "the local player"
-// into an address without going through the renderer. title.h holds the four numbers;
+// into an address without going through the renderer. title.toml holds the four numbers;
 // everything here is arithmetic on them.
 //
 // The time is the caller's, as for report.rs. Nothing here calls the guest.

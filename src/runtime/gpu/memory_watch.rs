@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering::*}
 use std::time::Instant;
 
 #[cfg(feature = "diagnostics")]
-use crate::runtime::bridge::stream;
+use crate::runtime::gpu::stream_capture as stream;
 #[cfg(feature = "diagnostics")]
 use std::sync::atomic::AtomicU32;
 

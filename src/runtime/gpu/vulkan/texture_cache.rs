@@ -947,7 +947,7 @@ fn note_source(base: u32, base_bytes: usize, mips: u32, mip_bytes: usize) {
     let note = |physical: u32, bytes: u64| {
         let va = crate::runtime::kernel::from_physical(physical);
         if va != 0 {
-            bridge::stream::note_read(va, bytes);
+            crate::runtime::gpu::stream_capture::note_read(va, bytes);
         }
     };
     if base_bytes != 0 {

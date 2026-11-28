@@ -1,5 +1,4 @@
-// The executable. The run is runtime/run.rs, which calls the C++ the game links through
-// runtime/bridge.rs.
+// The executable. The run is runtime/run.rs.
 //
 // no_main because Rust's own start would put signal handlers in front of the
 // runtime's (runtime/crash.rs), and ignore SIGPIPE, before the first line of it.

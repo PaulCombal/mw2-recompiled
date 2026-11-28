@@ -1,7 +1,7 @@
-// What the runtime asks of the C++ the game links (runtime/rust_calls.cpp), and the
-// calls between the runtime's own parts that pass through here.
+// The calls between the runtime's own parts that pass through here: the renderer's, the
+// GPU's and the memory watch's, as the rest of the runtime asks for them.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::CStr;
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -9,12 +9,6 @@ pub struct WatchCosts {
     pub faults: u64,
     pub protects: u64,
     pub protect_nanoseconds: u64,
-}
-
-unsafe extern "C" {
-    // src/runtime/run.rs's, by the names crash.h declares them under (exports.rs).
-    fn mw2_crash_on_fault();
-    fn mw2_crash_request_exit(why: *const c_char);
 }
 
 /// The memory watch's faults and protection changes so far (gpu/memory_watch.rs).
@@ -29,12 +23,12 @@ pub fn gpu_frame_count() -> u64 {
 
 /// The end-of-run reports, for a run ending on a fault (run.rs).
 pub fn on_fault() {
-    unsafe { mw2_crash_on_fault() }
+    crate::runtime::run::on_fault();
 }
 
 /// Ends the run tidily, from any thread (run.rs).
 pub fn request_exit(why: &CStr) {
-    unsafe { mw2_crash_request_exit(why.as_ptr()) }
+    crate::runtime::run::request_exit(why);
 }
 
 /// The command ring the title writes, from VdInitializeRingBuffer.
@@ -63,13 +57,14 @@ pub fn flash_seen(how: &CStr) {
     crate::runtime::gpu::vulkan::renderer_diagnostics::flash_seen(how);
 }
 
-// What gpu/gpu.rs and gpu/arena.rs call of the command processor, the census and the image
-// pool -- gpu/command_processor.rs's, census.rs's and image_move.rs's, the consumer's renderer
-// passed down -- and of the C++ (runtime/rust_calls.cpp): the GPU capture's batch brackets
-// and report.
+// What gpu/gpu.rs and gpu/arena.rs call of the command processor, the census, the image
+// pool and the GPU capture -- gpu/command_processor.rs's, census.rs's, image_move.rs's and
+// stream_capture.rs's, the consumer's renderer passed down.
 pub mod gpu {
     use super::renderer::Renderer;
     use crate::runtime::gpu::command_processor as cp;
+    #[cfg(feature = "diagnostics")]
+    use crate::runtime::gpu::stream_capture;
 
     /// Executes `dwords` of the ring starting at `read_index`.
     #[inline]
@@ -108,47 +103,38 @@ pub mod gpu {
         crate::runtime::gpu::image_move::report();
     }
 
-    #[cfg(feature = "diagnostics")]
-    unsafe extern "C" {
-        fn mw2_stream_batch_begin(base: u32, read_index: u32, mask: u32, dwords: u32);
-        fn mw2_stream_batch_end();
-        fn mw2_stream_shutdown();
-        fn mw2_stream_report();
-        fn mw2_stream_arena_block_seen(block: u32);
-    }
-
     /// At each present the title makes.
     #[cfg(feature = "diagnostics")]
     pub fn census_present() {
         crate::runtime::gpu::census::present();
     }
 
-    /// MW2_CAPTURE_GPU and MW2_REPLAY_GPU around each ring batch (stream_capture.h).
+    /// MW2_CAPTURE_GPU and MW2_REPLAY_GPU around each ring batch (stream_capture.rs).
     #[cfg(feature = "diagnostics")]
     pub fn stream_batch_begin(base: u32, read_index: u32, mask: u32, dwords: u32) {
-        unsafe { mw2_stream_batch_begin(base, read_index, mask, dwords) }
+        stream_capture::batch_begin(base, read_index, mask, dwords);
     }
 
     #[cfg(feature = "diagnostics")]
     pub fn stream_batch_end() {
-        unsafe { mw2_stream_batch_end() }
+        stream_capture::batch_end();
     }
 
     /// The run ends: a capture still going is closed where it is.
     #[cfg(feature = "diagnostics")]
     pub fn stream_shutdown() {
-        unsafe { mw2_stream_shutdown() }
+        stream_capture::shutdown();
     }
 
     #[cfg(feature = "diagnostics")]
     pub fn stream_report() {
-        unsafe { mw2_stream_report() }
+        stream_capture::report();
     }
 
     /// The arena's progress block as the command processor finds it, for a capture.
     #[cfg(feature = "diagnostics")]
     pub fn stream_arena_block_seen(block: u32) {
-        unsafe { mw2_stream_arena_block_seen(block) }
+        stream_capture::arena_block_seen(block);
     }
 }
 
@@ -374,123 +360,6 @@ pub mod watch {
     }
 }
 
-// MW2_CAPTURE_GPU and MW2_REPLAY_GPU's hooks in the command processor and the image pool
-// (gpu/stream_capture.h, C++): the three flags read inline, and the slow paths called
-// only when they are set.
-#[cfg(feature = "diagnostics")]
-pub mod stream {
-    use std::ffi::{CStr, c_char};
-
-    /// gpu::stream::Wait.
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    pub struct Wait {
-        pub memory: bool,
-        pub value: u32,
-        pub polls: u32,
-        pub timed_out: bool,
-    }
-    const _: () = assert!(std::mem::size_of::<Wait>() == 16 && std::mem::offset_of!(Wait, timed_out) == 12);
-
-    unsafe extern "C" {
-        // The addresses of gpu::stream::detail's capturing, replaying and counting.
-        static mw2_stream_capturing: *const bool;
-        static mw2_stream_replaying: *const bool;
-        static mw2_stream_counting: *const bool;
-        fn mw2_stream_packet();
-        fn mw2_stream_read(address: u32, bytes: u64);
-        fn mw2_stream_polled(address: u32);
-        fn mw2_stream_write(address: u32, bytes: u32, done: bool);
-        fn mw2_stream_aperture_read(index: u32, value: u32);
-        fn mw2_stream_wait_done(memory: bool, address: u32, value: u32, polls: u32, timed_out: bool);
-        fn mw2_stream_replay_wait(wait: *mut Wait) -> bool;
-        fn mw2_stream_pool_seen(destination: u32, source: u32, size: u32, stream_constant: u32, frame: u64);
-        fn mw2_stream_diverged(what: *const c_char);
-    }
-
-    #[inline(always)]
-    pub fn capturing() -> bool {
-        // SAFETY: the address of a bool the C++ holds for the run; the consumer sets it.
-        unsafe { *mw2_stream_capturing }
-    }
-
-    #[inline(always)]
-    pub fn replaying() -> bool {
-        // SAFETY: as capturing.
-        unsafe { *mw2_stream_replaying }
-    }
-
-    #[inline(always)]
-    fn counting() -> bool {
-        // SAFETY: as capturing.
-        unsafe { *mw2_stream_counting }
-    }
-
-    /// Before each packet the consumer executes.
-    #[inline(always)]
-    pub fn packet() {
-        if counting() {
-            unsafe { mw2_stream_packet() }
-        }
-    }
-
-    /// A read of guest memory on the GPU side, at a guest address.
-    #[inline(always)]
-    pub fn note_read(address: u32, bytes: u64) {
-        if counting() && bytes != 0 {
-            unsafe { mw2_stream_read(address, bytes) }
-        }
-    }
-
-    /// The dword a memory WAIT_REG_MEM polls, before its first poll.
-    #[inline(always)]
-    pub fn note_polled(address: u32) {
-        if counting() {
-            unsafe { mw2_stream_polled(address) }
-        }
-    }
-
-    /// A write the consumer makes itself, bracketed: note_write before, note_written after.
-    #[inline(always)]
-    pub fn note_write(address: u32, bytes: u32) {
-        if capturing() {
-            unsafe { mw2_stream_write(address, bytes, false) }
-        }
-    }
-
-    #[inline(always)]
-    pub fn note_written(address: u32, bytes: u32) {
-        if capturing() || replaying() {
-            unsafe { mw2_stream_write(address, bytes, true) }
-        }
-    }
-
-    /// A register read from the aperture because the stream never wrote it.
-    pub fn aperture_read(index: u32, value: u32) {
-        unsafe { mw2_stream_aperture_read(index, value) }
-    }
-
-    pub fn wait_done(memory: bool, address: u32, value: u32, polls: u32, timed_out: bool) {
-        unsafe { mw2_stream_wait_done(memory, address, value, polls, timed_out) }
-    }
-
-    /// The replay's journal entry for the WAIT_REG_MEM at this packet.
-    pub fn replay_wait() -> Option<Wait> {
-        let mut wait = Wait::default();
-        unsafe { mw2_stream_replay_wait(&mut wait) }.then_some(wait)
-    }
-
-    /// The image pool's queue, at the moment the consumer looks at it.
-    pub fn pool_seen(destination: u32, source: u32, size: u32, stream_constant: u32, frame: u64) {
-        unsafe { mw2_stream_pool_seen(destination, source, size, stream_constant, frame) }
-    }
-
-    /// The replay found the consumer doing something the capture did not have it do.
-    pub fn diverged(what: &CStr) {
-        unsafe { mw2_stream_diverged(what.as_ptr()) }
-    }
-}
-
 // The renderer's part of a run's start and end, which only run.rs asks for.
 pub mod run {
     use std::path::Path;
@@ -527,85 +396,5 @@ pub mod run {
             let (compiled, why, device) = crate::runtime::gpu::vulkan::renderer::compiled_shaders();
             (compiled, why.into_bytes(), device.into_bytes())
         }
-    }
-}
-
-// The command processor's side of MW2_REPLAY_GPU (runtime/gpu/stream_capture.cpp and
-// gpu/command_processor.rs), which only gpu_replay.rs asks for.
-#[cfg(feature = "diagnostics")]
-pub mod replay {
-    /// Mw2ReplayPage: a page to write before the packet, or with `own`, one the
-    /// consumer writes itself, to be found as captured at its next read.
-    #[repr(C)]
-    pub struct Page {
-        pub packet: u32,
-        pub page: u32,
-        pub own: u32,
-        pub reserved: u32,
-        pub bytes: *const u8,
-    }
-
-    /// Mw2ReplayEvent, its fields by kind (stream_capture.h).
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    pub struct Event {
-        pub kind: u32,
-        pub packet: u32,
-        pub a: u32,
-        pub b: u32,
-        pub c: u32,
-        pub d: u32,
-        pub e: u64,
-    }
-
-    pub const POOL: u32 = 1;
-    pub const WAIT: u32 = 2;
-    pub const APERTURE: u32 = 3;
-    pub const ARENA: u32 = 4;
-
-    /// Mw2ReplayBatch.
-    #[repr(C)]
-    pub struct Batch {
-        pub pages: *const Page,
-        pub page_count: u64,
-        pub events: *const Event,
-        pub event_count: u64,
-    }
-
-    unsafe extern "C" {
-        fn mw2_replay_begin();
-        fn mw2_replay_batch(batch: *const Batch);
-        fn mw2_replay_consumer_read() -> u32;
-        fn mw2_replay_finished(wait_timeouts: u64);
-        fn mw2_cp_restore_for_replay(bytes: *const u8, size: u64) -> bool;
-    }
-
-    /// From here on the command processor counts positions and takes the journal.
-    pub fn begin() {
-        unsafe { mw2_replay_begin() }
-    }
-
-    /// The command processor and the arena's progress, from the capture's state.bin.
-    pub fn restore(state: &[u8]) -> bool {
-        unsafe { mw2_cp_restore_for_replay(state.as_ptr(), state.len() as u64) }
-    }
-
-    /// The batch's journal, for the consumer to take at the batch's start.
-    ///
-    /// # Safety
-    /// `batch` and everything it points at live until the consumer has executed the
-    /// batch (its read index has reached the write index stored after this call).
-    pub unsafe fn hand(batch: *const Batch) {
-        unsafe { mw2_replay_batch(batch) }
-    }
-
-    /// How far the consumer has read the ring.
-    pub fn consumer_read() -> u32 {
-        unsafe { mw2_replay_consumer_read() }
-    }
-
-    /// The last batch is done: the driver's timeouts, for the report.
-    pub fn finished(wait_timeouts: u64) {
-        unsafe { mw2_replay_finished(wait_timeouts) }
     }
 }

@@ -8,7 +8,7 @@ displacements and the halves of absolute addresses. Masking those out of the
 first N words gives a signature that finds the twin.
 
     tools/find_in_title.py 820C3390 8227CF18 ...   # campaign -> multiplayer
-    tools/find_in_title.py --table                 # every T_ entry in runtime/title.h
+    tools/find_in_title.py --table                 # every function in src/title.toml
     tools/find_in_title.py --reverse ADDR ...      # multiplayer -> campaign
 
 A match is reported with both functions' .pdata sizes; a unique match of equal
@@ -16,7 +16,7 @@ size is the same function, a unique match of another size is worth reading
 before trusting, and several matches mean the first words are a common
 prologue -- try more words with --words.
 """
-import os, re, struct, sys, collections
+import os, struct, sys, collections, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -74,13 +74,9 @@ def main():
         else: addresses.append(int(a, 16))
     src, dst = ("mp", "sp") if reverse else ("sp", "mp")
     if table:
-        text = open(os.path.join(ROOT, "runtime/title.h")).read()
-        # The table's blocks, in its order: the update's multiplayer and
-        # campaign, then the disc's.
-        blocks = re.split(r"^#(?:if|elif|else|endif)\b.*$", text, flags=re.M)[1:5]
-        mp, sp = blocks[:2] if title.VERSION == "tu6" else blocks[2:]
-        block = mp if reverse else sp
-        addresses = [(n, int(a, 16)) for n, a in re.findall(r"#define (T_\w+)\s+([0-9A-F]{8})\b", block)]
+        with open(os.path.join(ROOT, "src/title.toml"), "rb") as f:
+            table = tomllib.load(f)[src][title.VERSION]
+        addresses = [(n, int(v[4:], 16)) for n, v in table.items() if isinstance(v, str)]
     else:
         addresses = [(f"{a:08X}", a) for a in addresses]
     a = Image(os.path.join(ROOT, title.TITLES[src]["image"]))

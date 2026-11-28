@@ -978,7 +978,7 @@ driver, and formats without the features the device gives them
 ([switches.md](switches.md#checking-the-renderer)).
 
 **The capture.** `MW2_CAPTURE_GPU=<dir>:<after presents>:<presents>`
-(`runtime/gpu/stream_capture.h`) records what the command processor reads,
+(`src/runtime/gpu/stream_capture.rs`) records what the command processor reads,
 from the batch in which it has met `<after presents>` swap packets to the
 batch in which it has met `<presents>` more. `MW2_REPLAY_GPU=<dir>`
 (`src/runtime/gpu_replay.rs`) feeds it back with no title running, and

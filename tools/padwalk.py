@@ -12,7 +12,7 @@ over decision for decision.
 
 Options:
   --route <file>[,<file>...]  routes recorded with MW2_RECORD_PATH; the nearest is walked
-  --title sp|mp, --tu0         which block of runtime/title.h holds the addresses (mp)
+  --title sp|mp, --tu0         which table of src/title.toml holds the addresses (mp)
   --team-up <n>                taps Up n times (1 or 2) on the team selection, as MW2_TEAM_UP
   --reach <units>              how near counts as reaching a corner, as MW2_WALK_REACH
   --quit-after-arrival <s>     SIGINT the game s seconds after arriving, or after the walk
@@ -38,12 +38,12 @@ that cannot be made, and otherwise the game's own when it ended by itself.
 import fcntl
 import math
 import os
-import re
 import signal
 import struct
 import subprocess
 import sys
 import time
+import tomllib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -114,25 +114,12 @@ class Pad:
 
 # --- where the player is ----------------------------------------------------------------
 
-def title_block(title, tu0):
-    """The #define T_ values of the block of runtime/title.h for this title and version."""
-    text = open(os.path.join(REPO, "runtime/title.h")).read().split("\n")
-    blocks, current = [], None
-    for line in text:
-        if re.match(r"#(if|elif|else)\b", line):
-            current = {}
-            blocks.append(current)
-        elif line.startswith("#endif"):
-            current = None
-        elif current is not None:
-            m = re.match(r"#define\s+(T_\w+)\s+(\S+)", line)
-            if m:
-                try:
-                    current[m.group(1)] = int(m.group(2).rstrip("uU"), 0)
-                except ValueError:
-                    pass  # a function entry (bare hex) or an expression: not needed here
-    order = {("mp", False): 0, ("sp", False): 1, ("mp", True): 2, ("sp", True): 3}
-    return blocks[order[(title, tu0)]]
+def title_table(title, tu0):
+    """The data of src/title.toml's table for this title and version (a function's entry,
+    "sub_XXXXXXXX", is not needed here)."""
+    with open(os.path.join(REPO, "src/title.toml"), "rb") as f:
+        table = tomllib.load(f)[title]["tu0" if tu0 else "tu6"]
+    return {name: value for name, value in table.items() if isinstance(value, int)}
 
 
 # Where src/runtime/guest_memory.rs places its shared memory object: at guest 0xA0000000
@@ -539,7 +526,7 @@ def main():
     def log(text):
         print(f"[{(time.monotonic_ns() - started) / 1e9:7.2f}] {text}", file=out_file)
 
-    t = title_block(o["--title"], tu0)
+    t = title_table(o["--title"], tu0)
     routes = [r for r in (read_route(path, log) for path in o["--route"].split(",") if path) if r]
     if not routes:
         log("padwalk: no route has a point to walk")

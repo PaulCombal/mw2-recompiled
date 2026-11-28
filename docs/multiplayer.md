@@ -33,10 +33,11 @@ two executables lay their sections out differently.
 the register save/restore helpers and of `setjmp`/`longjmp`, and its own list
 of jump-table functions (`tools/fixbounds.py`).
 
-### `runtime/title.h`
+### `src/title.toml`
 
-Every function in the two images sits at a different address. `runtime/title.h`
-is the only place the runtime names guest addresses. `build.rs` reads the table
+Every function in the two images sits at a different address. `src/title.toml`
+is the only place the runtime names guest addresses, one table per title and
+version (`[mp.tu6]`, `[sp.tu6]`, `[mp.tu0]`, `[sp.tu0]`). `build.rs` reads the table
 of the title and version being built and writes it as Rust, which
 `src/title.rs` includes and everything else refers to the `T_*` entries by:
 
@@ -47,8 +48,8 @@ of the title and version being built and writes it as Rust, which
 | `guest_hook!(T_x, \|ctx, memory\| { ... })` | defines the hook (`src/guest.rs`) |
 | `#[cfg(T_x)]` | set for each entry the table has |
 
-A function entry is bare hex so it can be pasted onto `sub_`. A data entry
-(`T_DATA_*`) is an ordinary `u32` constant and is zero where the address is not
+A function's entry is its symbol, `"sub_<addr>"`. A data entry (`T_DATA_*`)
+is a number, an ordinary `u32` constant in Rust, and is zero where the address is not
 known for a title; code that reads one checks for zero. A function not located
 in one title has no entry there, and the hook naming it is compiled out under
 `#[cfg(T_x)]` (`T_DB_MissingAsset` in the multiplayer). The client-state offsets used by the
@@ -64,7 +65,7 @@ absolute addresses. Masking those out of the first N words gives a signature;
 a unique match with the same `.pdata` size is the same function.
 
     tools/find_in_title.py 820C3390 8227CF18     # campaign -> multiplayer
-    tools/find_in_title.py --table               # every T_ entry in title.h
+    tools/find_in_title.py --table               # every function in title.toml
     tools/find_in_title.py --reverse 823FF900    # multiplayer -> campaign
 
 Several matches mean the first words are a common prologue; `--words` uses more.

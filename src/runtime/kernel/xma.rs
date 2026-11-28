@@ -322,7 +322,7 @@ impl RingBuffer {
 }
 
 /// The guest address of a physical one: the physical arena first, as everything the
-/// hardware is handed comes from there (runtime/kernel/physical.h).
+/// hardware is handed comes from there (kernel::from_physical).
 fn from_physical(physical: u32) -> u32 {
     let top = mw2_kernel_physical_top.load(Ordering::Acquire);
     if physical < top.wrapping_sub(PHYSICAL_BASE) {

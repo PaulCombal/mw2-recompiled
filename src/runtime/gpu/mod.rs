@@ -1,8 +1,7 @@
 // The renderer: the ring consumer owns the Renderer and the command processor calls it
 // directly. What it shares with the launcher -- the translator, the device and pipeline
 // layout, a shader's build and the compile pass's marker -- is the shaders crate's
-// (shaders/); the GPU capture (stream_capture.cpp, C++) is called through
-// runtime/rust_calls.cpp (docs/building.md, "The renderer").
+// (shaders/) (docs/building.md, "The renderer").
 
 // D3D9's command-buffer arena and its progress reports: safe code.
 #[deny(unsafe_code)]
@@ -13,8 +12,6 @@ pub mod arena;
 pub mod census;
 // The command processor: raw guest reads and writes, so not under deny(unsafe_code).
 pub mod command_processor;
-// The C interface the GPU capture (C++, diagnostics) calls.
-mod exports;
 // The ring consumer, the vertical blank and the interrupts they raise.
 #[allow(clippy::module_inception)]
 pub mod gpu;
@@ -30,6 +27,11 @@ pub mod memory_watch;
 // The register file: safe code.
 #[deny(unsafe_code)]
 pub mod registers;
+// MW2_CAPTURE_GPU and the command processor's side of MW2_REPLAY_GPU (diagnostics): safe
+// code over guest memory's accessors.
+#[cfg(feature = "diagnostics")]
+#[deny(unsafe_code)]
+pub mod stream_capture;
 // Texture layouts and the untiler: raw guest reads, so not under deny(unsafe_code).
 pub mod texture;
 // The shader translator, the shaders crate's (shaders/src/shader/).

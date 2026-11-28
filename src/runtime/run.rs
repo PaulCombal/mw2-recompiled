@@ -288,7 +288,7 @@ pub fn run(arguments: &[&CStr]) -> i32 {
     load_float_mode(&mut ctx);
 
     let memory = guest_memory::memory();
-    let entry = T_ENTRY_POINT; // the XEX header's ENTRY_POINT, from title.h
+    let entry = T_ENTRY_POINT; // the XEX header's ENTRY_POINT, from title.toml
     let Some(function) = memory.function_at(entry) else {
         log_error!("no recompiled function at entry point %08X", entry);
         return 1;

@@ -116,7 +116,7 @@ The image is copied to `PPC_IMAGE_BASE`, and every recompiled function from
 `PPCFuncMappings` is written into the function table, so an indirect call
 finds its target with `PPC_LOOKUP_FUNC`. The main thread then gets a 1 MB guest
 stack and a thread block, and enters the XEX entry point (`T_ENTRY_POINT` in
-`title.h`). The guest never returns in practice. A run ends through
+`title.toml`). The guest never returns in practice. A run ends through
 `run::request_exit` (the window closed, a run deadline), through a fault, or
 when the title calls `HalReturnToFirmware`; the first two print the same
 end-of-run reports.
@@ -229,7 +229,7 @@ call.
 
 Each guest thread is a detached host thread with its own guest stack (what it
 asked for, and at least 512 KB), thread block and `PPCContext` (`kernel/threads.rs`). Its host stack is
-the size a C++ `std::thread` gets, as the recompiled code nests deep on it:
+the size a C `pthread` gets, as the recompiled code nests deep on it:
 glibc's default on Linux, which `RLIMIT_STACK` sets (8 MB), and on Windows what
 the executable asks for (16 MB, `build.rs`). Rust's own default, 2 MB, is
 not enough.
@@ -339,7 +339,7 @@ on Windows. A fault is offered in turn to:
 What is left is a real fault. The report gives the guest address, what region
 it is in (null page, function table slot, image, past the top of the space),
 and a backtrace. The recompiled functions are ordinary `sub_XXXXXXXX` symbols
-(exported on Linux, and only they: `runtime/exports.list`), so the host
+(exported on Linux, and only they: `build.rs`'s `--dynamic-list`), so the host
 backtrace is the guest call stack; runtime frames print as `mw2-sp(+offset)`; on Windows frames are printed as `exe+offset` for `llvm-symbolizer`. A
 `SIGTRAP` is a guest trap instruction, which IW4 uses for its asserts. A guest
 divide never raises `SIGFPE`: it gives 0 where the host's would trap
@@ -361,7 +361,7 @@ and received packets are copied in from a buffer of the runtime's own.
 
 ## Hooking guest functions
 
-`title.h` names every guest function and global the runtime hooks or reads,
+`title.toml` names every guest function and global the runtime hooks or reads,
 once for each executable, since the campaign and the multiplayer are the same
 engine built twice with every function somewhere else. XenonRecomp emits each
 function as `__imp__sub_XXXXXXXX` with a weak alias `sub_XXXXXXXX`;

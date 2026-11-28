@@ -1,11 +1,9 @@
 // The runtime's log, from Rust: log_info!("fov: %g", value).
 //
-// A line is written whole, with one fprintf, to the C library's stderr: the one the
-// game's C++ lines go to (runtime/log.h), which MW2_LOG_FILE moved and which is
-// the only one a Windows player's build has. eprintln! would write past it, and
-// panics when a write fails. printf does the formatting, so a line reads the same as
-// the C++'s; a format that does not match its arguments does not compile.
-// MW2_LOG_TIME's stamp is the same clock as the C++'s, which asks for it here, and a
+// A line is written whole, with one fprintf, to the C library's stderr: the one
+// MW2_LOG_FILE moved and the only one a Windows player's build has. eprintln! would
+// write past it, and panics when a write fails. printf does the formatting, so %g and
+// %s read as C's; a format that does not match its arguments does not compile. A
 // build without MW2_LOGGING (MW2_LOGGING=OFF in the environment, which build.rs reads) writes no line.
 
 use crate::guest::GuestText;
@@ -32,8 +30,8 @@ fn standard_error() -> *mut c_void {
 
 /// MW2_LOG_TIME=1 starts every line with the seconds since the first stamped one, so
 /// a line can be matched with something seen on screen at that moment. For this
-/// thread, until its next line: runtime/log.h's lines in the game.
-pub fn stamp() -> *const c_char {
+/// thread, until its next line.
+fn stamp() -> *const c_char {
     #[cfg(feature = "diagnostics")]
     {
         use std::cell::UnsafeCell;

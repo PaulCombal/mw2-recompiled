@@ -13,6 +13,7 @@
 mod check_hooks;
 mod disc;
 mod generate;
+mod title_table;
 
 use std::fs;
 use std::io::Write;
@@ -36,8 +37,7 @@ const USAGE: &str = "usage: cargo xtask <prepare|recompile|build> [options]
   --iso <path>           the retail disc image (or MW2_ISO in the environment)
   --tu <path>            title update 6's package, or a folder with its files
 
-The build's options -- MW2_LOGGING, MW2_LTO, MW2_LTO_CACHE -- are taken from the
-environment.";
+The build's option MW2_LOGGING is taken from the environment.";
 
 // The disc's executables, which the update patches, and the update's files.
 const DISC: &str = "mw2/tu0";
@@ -534,39 +534,23 @@ fn recompile(options: &Options, title: &Title) -> Result {
 }
 
 // The functions that read the return address, for --minimal-lr: every function of the
-// title's table in runtime/title.h, a superset of its hooks, since a hook can only
-// name a function of that table (guest_hook!, build.rs). Its four blocks are the
-// multiplayer's and the campaign's for title update 6, then the same for the disc.
+// title's table in src/title.toml, a superset of its hooks, since a hook can only name a
+// function of that table (guest_hook!, build.rs).
 fn lr_readers(title: &Title) -> Result<String> {
-    let source = fs::read_to_string("runtime/title.h").map_err(|e| format!("runtime/title.h: {e}"))?;
-    let wanted = match (title.name.as_str(), title.version) {
-        ("mp", "tu6") => 0,
-        ("sp", "tu6") => 1,
-        ("mp", _) => 2,
-        (_, _) => 3,
-    };
-    let mut block: Option<i32> = None;
-    let mut list = String::new();
-    for line in source.lines() {
-        let mut words = line.split_whitespace();
-        match (words.next(), words.next(), words.next()) {
-            (Some("#if"), ..) if block.is_none() && line.contains("MW2_TITLE_MP") => block = Some(0),
-            (Some("#elif" | "#else"), ..) => block = block.map(|n| n + 1),
-            (Some("#endif"), ..) if block.is_some() => break,
-            (Some("#define"), Some(name), Some(value))
-                if block == Some(wanted)
-                    && name.starts_with("T_")
-                    && value.len() == 8
-                    && value.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c)) =>
-            {
-                list += value;
-                list += "\n";
-            }
-            _ => {}
-        }
-    }
-    if block != Some(3) || list.is_empty() {
-        return Err("runtime/title.h: not the four blocks lr_readers expects".into());
+    let source = fs::read_to_string("src/title.toml").map_err(|e| format!("src/title.toml: {e}"))?;
+    let tables = title_table::tables(&source)?;
+    let wanted = format!("{}.{}", title.name, title.version);
+    let table = tables.iter().find(|table| table.name == wanted).ok_or(format!("src/title.toml has no [{wanted}]"))?;
+    let list: String = table
+        .entries
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            title_table::Entry::Function(address) => Some(format!("{address}\n")),
+            title_table::Entry::Datum(_) => None,
+        })
+        .collect();
+    if list.is_empty() {
+        return Err(format!("src/title.toml: [{wanted}] has no functions"));
     }
     Ok(list)
 }

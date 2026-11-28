@@ -227,7 +227,7 @@ pub struct GuestText(pub(crate) *const c_char);
 
 pub type GuestCode = unsafe extern "C" fn(&mut PPCContext, *mut u8);
 
-// A function of the table in runtime/title.h.
+// A function of the table in src/title.toml.
 #[derive(Copy, Clone)]
 pub struct GuestFunction {
     current: GuestCode,

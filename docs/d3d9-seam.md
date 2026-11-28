@@ -5,7 +5,7 @@ boundary to intercept. The library runs as recompiled guest code. It builds
 PM4 command streams in guest memory and submits them through a ring buffer and
 the `Vd*` kernel imports. The runtime stands in for the GPU: it executes that
 stream as the Xenos command processor would (`src/runtime/gpu/command_processor.rs`),
-and it hooks a few library functions by address (`runtime/title.h`). How draws
+and it hooks a few library functions by address (`src/title.toml`). How draws
 become Vulkan work is covered in [rendering.md](rendering.md).
 
 ## The library
@@ -24,7 +24,7 @@ example, are built in the title's own memory (`tools/resource_audit.py`).
 Resource creation must therefore keep running the title's code. A host backend
 can adopt the guest structs but cannot replace them.
 
-| Hook (`title.h`) | Campaign | MP | Purpose |
+| Hook (`title.toml`) | Campaign | MP | Purpose |
 |---|---|---|---|
 | `T_D3D_Present` | `820C3390` | `820DFD10` | notes the present for pacing and stutter tracking; under `MW2_FPS_LIMIT`, sets the present interval |
 | `T_D3D_ArenaWait` | `820B9800` | `820E1E70` | learns the arena progress block from `[r3+10896]` |

@@ -83,9 +83,8 @@ move a GPU-bound player.
 |---|---|---|
 | x86-64-v2 target | Below SSSE3, each of the recompiled code's ~7,900 big-endian vector loads, stores and permutes (`pshufb`) becomes sixteen byte moves | Game threads −33% CPU. x86-64-v3 (AVX2) measured no better, so v2 keeps older processors |
 | Registers as locals (`*_as_local` in `config/*.toml`, `register_flow.cpp`) | A guest register held in the context struct is a memory load and store per use. As a Rust local, the compiler keeps it in a host register. Whole-program data flow finds the ~140 functions per executable that must keep the context (funclets, `setjmp` callers, writers of a value a caller reads after the call) | Team Player process CPU 250% → 224–230%. Four players pinned to 4c/8t, uncapped: 61–62 → 67–71 fps |
-| Return address only where it is read (release builds: XenonRecomp's `--minimal-lr`) | Every guest call stored its return address to `ctx.lr`, which only hooks and kernel imports read. `cargo xtask` lists the functions of the title's table in `runtime/title.h`, which every hook is one of, and a call writes `ctx.lr` only when it can reach one of them, an import or an indirect call through tail calls. A diagnostics build writes it everywhere, since the pacing trace walks guest frames | LR stores 64k → 10k. Guest-thread cycles ÷ consumer cycles −3.3% (4 runs against 8; raw −5.7%) |
+| Return address only where it is read (release builds: XenonRecomp's `--minimal-lr`) | Every guest call stored its return address to `ctx.lr`, which only hooks and kernel imports read. `cargo xtask` lists the functions of the title's table in `src/title.toml`, which every hook is one of, and a call writes `ctx.lr` only when it can reach one of them, an import or an indirect call through tail calls. A diagnostics build writes it everywhere, since the pacing trace walks guest frames | LR stores 64k → 10k. Guest-thread cycles ÷ consumer cycles −3.3% (4 runs against 8; raw −5.7%) |
 | `codegen-units = 1`, `panic = "abort"` | One unit lets the compiler inline across the whole crate. Aborting removes unwinding paths from every call | Not measured separately |
-| ThinLTO for the C++ (`MW2_LTO`) | Optimises the launcher's C++ and the diagnostics C++ across files. The game's release build compiles no C++ | Not measured on the present code |
 
 ### Guest memory and the frame arena
 
@@ -153,7 +152,7 @@ move a GPU-bound player.
 |---|---|---|
 | Rust ThinLTO across crates | Out of sample, mp_afghan walks: consumer 4.33 → 4.13 ms CPU a frame, other threads 10.63 → 10.30. Campaign flight unchanged | Within run spread (2–4%). Fat LTO fails: a hook's strong symbol over a weak guest one is refused in a merged module |
 | Rust PGO | Same walks: 4.22 ms and 10.32 ms, which is −2.5% and −3%. With ThinLTO, −2% and −3.5%: they don't add up. In sample, at the spawn it was recorded on, it read −7% | Within spread; a profile per title, version and system, recorded again as the code changes |
-| C++ PGO | −13% consumer when the runtime was C++ | No C++ is left in the game's release build |
+| C++ PGO | −13% consumer when the runtime was C++ | The game has no C++ left |
 | BOLT (`llvm-bolt`, sampled profile: no LBR) | Consumer cycles at the cap: Team Player (in sample) −1.6%, S.S.D.D. (out of sample) −4.7%, 7 of 10 pairs lower. I-cache misses −5 to −12%; op-cache misses unchanged at 36% | The size of Rust PGO, at the noise level, and a new tool in the build |
 | Argument registers (r3–r10, f1–f13) as locals, written to the context only before a call whose callee reads them and at a return a caller reads | Context stores to r4–r10 149k → 65k, but 9% more instructions: imports and indirect calls take all of them, and values kept across calls are spilled by the host compiler. Guest cycles ÷ consumer +2.9% | Slower. An import's or an indirect target's registers would have to be known for it to pay |
 | Guest calls straight to `__imp__sub_X` (past the weak hook alias) for functions no hook replaces | −1.9% guest cycles ÷ consumer; with Rust ThinLTO, 18% fewer calls, 12% more code and −2.2% | Within spread |
@@ -209,8 +208,6 @@ has to respect:
 - **With ThinLTO, train with ThinLTO.** A profile recorded without it leaves 1,730 of
   the game's functions without counts. A crate-local function's counts appear to be
   keyed by its codegen unit's name, which `lto` changes.
-- **Joining the C++'s ThinLTO** (`-Clinker-plugin-lto`) needs clang and lld from the
-  LLVM version rustc uses (22 for rustc 1.97.1). The build's clang is 18.
 - **Each title, version and system needs its own profile**, recorded again as the
   code changes.
 

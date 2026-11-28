@@ -11,14 +11,14 @@
 #[cfg(feature = "diagnostics")]
 use super::arena_census::{self as census, Constants, FetchMiss, VertexCopy};
 use super::renderer_state::{ARENA_KINDS, ArenaKind, Cached, ConstantBlock, ConstantOffsets, FRAME_SLOTS};
-#[cfg(feature = "diagnostics")]
-use crate::runtime::bridge::stream;
 use crate::runtime::gpu::registers::{
     CONSTANT_BASE_ALU, CONSTANT_BASE_BOOL, CONSTANT_BASE_FETCH, CONSTANT_BASE_LOOP, ConstantWindow, RegisterFile,
     SQ_PS_CONST, SQ_VS_CONST, STAMP_SHIFT,
 };
 use crate::runtime::gpu::shader::TranslationMeta;
 use crate::runtime::gpu::shader::bindings::{CONSTANT_FILE_BLOCKS, CONSTANT_TABLE_WORDS};
+#[cfg(feature = "diagnostics")]
+use crate::runtime::gpu::stream_capture as stream;
 use crate::runtime::guest_memory::{self, PHYSICAL_BASE};
 use crate::runtime::kernel;
 use std::mem::MaybeUninit;

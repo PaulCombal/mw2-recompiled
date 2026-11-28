@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [features]
 default = ["diagnostics"]
-# The traces, dumps, statistics and test harness (runtime/diagnostics.h).
+# The traces, dumps, statistics, the GPU capture and the test harness (docs/switches.md).
 diagnostics = []
 
 [dependencies]

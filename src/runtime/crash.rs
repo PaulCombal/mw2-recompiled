@@ -1,5 +1,5 @@
 // What ends a run badly, or shows where a stuck one is: the fault handlers and the
-// threads they report on. See runtime/crash.h. Recompiled functions are ordinary global
+// threads they report on. Recompiled functions are ordinary global
 // symbols named sub_XXXXXXXX, so a host backtrace doubles as a guest call stack.
 //
 // A handler that returns -- a write to a watched page, a sample of the threads -- has

@@ -12,13 +12,12 @@ const DISPLAY_WIDTH: u32 = 1280;
 const DISPLAY_HEIGHT: u32 = 720;
 
 /// The title's physical address of a virtual one, as it computes it inline around its Vd*
-/// calls (runtime/kernel/physical.h): MmGetPhysicalAddress has to agree with it.
+/// calls: MmGetPhysicalAddress has to agree with it.
 pub fn to_physical(virtual_address: u32) -> u32 {
     (virtual_address & 0x1FFF_FFFF).wrapping_add((virtual_address >> 20).wrapping_add(0x200) & 0x1000)
 }
 
-/// The inverse, for the GPU side, which is handed physical addresses (kernel/physical.h's
-/// FromPhysical): ambiguous in principle -- on hardware 0x8xxxxxxx and 0xAxxxxxxx are two
+/// The inverse, for the GPU side, which is handed physical addresses: ambiguous in principle -- on hardware 0x8xxxxxxx and 0xAxxxxxxx are two
 /// views of the same RAM, while here they are separate arenas. Everything the GPU is
 /// handed comes from the physical arena, so that is tried first. 0 when it is neither.
 #[inline]

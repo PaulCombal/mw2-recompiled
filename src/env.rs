@@ -1,4 +1,4 @@
-// The MW2_* switches, read as runtime/env.h does: through the C library, because
+// The MW2_* switches, read through the C library, because
 // the values the runtime's .env file gave are in its environment, and with its
 // parsers, since "8x", " 8" and "1e2" are not what Rust's would make of them.
 

@@ -37,18 +37,18 @@ pub const HEAP_BASE: u32 = 0x84600000;
 pub const HEAP_END: u32 = 0xA0000000;
 pub const PHYSICAL_BASE: u32 = 0xA0000000;
 pub const PHYSICAL_END: u32 = 0xC0000000;
-const APERTURE_BASE: u32 = 0xC0000000; // the same memory again
+pub const APERTURE_BASE: u32 = 0xC0000000; // the same memory again
 const PHYSICAL_SIZE: usize = (PHYSICAL_END - PHYSICAL_BASE) as usize;
 const SPACE: u64 = 0x100000000; // full 32-bit guest space
 
-// runtime/guest_memory.h reads this inline: every guest pointer the game's C++ follows
-// comes through it. Written once, before any other thread starts.
+// Where the guest's space starts. Written once, before any other thread starts; under its
+// C name, for a debugger.
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
 pub static mw2_guest_base: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
 
 // The top of the physical heap (kernel/memory.rs), which only rises: what the GPU is handed
-// lies below it, and runtime/kernel/physical.h reads it inline to tell its addresses apart.
+// lies below it (kernel::from_physical). Under its C name, for a debugger.
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
 pub static mw2_kernel_physical_top: AtomicU32 = AtomicU32::new(PHYSICAL_BASE);

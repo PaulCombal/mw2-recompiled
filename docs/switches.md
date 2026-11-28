@@ -95,7 +95,7 @@ needed), under a test id no real device has, and the game is shown that controll
 It reads the player's position through `/proc/<pid>/mem`: the guest memory starts
 0xA0000000 below the first mapping of `mw2-physical`, the shared memory object
 `src/runtime/guest_memory.rs` places there, so a stripped executable will do, and the
-addresses are those of `runtime/title.h`. It steers as `MW2_WALK_PATH` does, with
+addresses are those of `src/title.toml`. It steers as `MW2_WALK_PATH` does, with
 `--team-up`, `--reach`, `--quit-after-arrival` and `--quit-if-stuck` for the switches of
 the same names, and ends the game with SIGINT, which the game takes as its window
 closed. One difference: a menu is told by the position not moving in x and y alone, as

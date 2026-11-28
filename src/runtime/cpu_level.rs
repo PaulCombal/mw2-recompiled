@@ -1,7 +1,6 @@
 // The processor the game is built for, checked before anything else runs.
 //
-// The game is compiled for x86-64-v2 (.cargo/config.toml, and build.rs's -march for
-// the C++), which adds SSSE3, SSE4.1, SSE4.2 and POPCNT to the plain x86-64
+// The game is compiled for x86-64-v2 (.cargo/config.toml), which adds SSSE3, SSE4.1, SSE4.2 and POPCNT to the plain x86-64
 // baseline. The recompiled code needs SSSE3 most: the 360's vector unit reads memory
 // big-endian, so nearly every vector load, store and permute is a byte shuffle, which
 // without pshufb SIMDe makes into sixteen single-byte moves.

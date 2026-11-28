@@ -7,8 +7,8 @@ xtask = "run --quiet --manifest-path xtask/Cargo.toml --"
 # function call, and ppc_rt stops the build.
 rustflags = ["-Ctarget-cpu=x86-64-v2"]
 
-# Named so that rustc adds no linker of its own: clang's lld then does the C++
-# runtime's ThinLTO, on the LLVM that compiled it. rustc's is newer.
+# clang, with lld (build.rs's -fuse-ld=lld), named so that rustc adds no linker of its
+# own.
 #
 # With full RELRO, rustc calls every function of another crate through the GOT, in
 # relocations lld cannot turn back into direct calls: each guest call from one chunk to

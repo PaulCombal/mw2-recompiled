@@ -1,35 +1,6 @@
-// The runtime's functions under C names: those the C++ the game links calls, by what the
-// header of its name declares (runtime/crash.h, log.h), those
-// the guest code calls (PPC_QueryTimebase, mw2_xma_register_store) and those other Rust calls
-// through an extern declaration (bridge.rs, renderer_frame.rs). Each converts between C and a
-// safe module's types and nothing else. The pointers are what those headers promise: valid,
-// and a string has its zero.
-
-use crate::runtime::crash;
-use std::ffi::{CStr, c_char};
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mw2_crash_register_thread(name: *const c_char) {
-    crash::register_thread(unsafe { CStr::from_ptr(name) });
-}
-
-// The run's end (run.rs): crash.rs's fault (through bridge.rs) and crash.h's RequestExit
-// ask for it by these names.
-#[unsafe(no_mangle)]
-extern "C" fn mw2_crash_on_fault() {
-    crate::runtime::run::on_fault();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mw2_crash_request_exit(why: *const c_char) {
-    crate::runtime::run::request_exit(unsafe { CStr::from_ptr(why) });
-}
-
-/// runtime/log.h's stamp: src/log.rs's clock.
-#[unsafe(no_mangle)]
-extern "C" fn mw2_log_stamp() -> *const c_char {
-    crate::log::stamp()
-}
+// The runtime's functions under C names: those the guest code calls (PPC_QueryTimebase,
+// mw2_xma_register_store) and those other Rust calls through an extern declaration
+// (renderer_frame.rs). Each converts between C and a safe module's types and nothing else.
 
 #[cfg(feature = "diagnostics")]
 mod diagnostics {

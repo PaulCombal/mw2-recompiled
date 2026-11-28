@@ -1,20 +1,13 @@
 // The runtime; the renderer is gpu/, and what it shares with the launcher -- the
 // translator, the device and pipeline layout, a shader's build and the compile pass's
-// marker -- is the shaders crate (shaders/). build.rs compiles only this C++ into the
-// game: the GPU capture (stream_capture.cpp) and rust_calls.cpp, diagnostics only; a
-// player's build compiles none.
+// marker -- is the shaders crate (shaders/). The game compiles no C++.
 //
-// The Rust calls that C++ through bridge.rs and runtime/rust_calls.cpp. The C++ calls
-// the Rust through its own headers, whose inline functions call what exports.rs (and
-// gpu/exports.rs) gives. exports.rs is what is
-// shared with C++, and it alone turns C's pointers into safe types; what is the
-// system's or a C library's is unsafe by nature, and is kept to itself (guest_memory,
-// platform, windows, install/spawn, cpu_level, crash, fault_text, watchpoint, scan,
-// online/udp, online/steam/client, and of the renderer gpu/exports, gpu/texture,
-// gpu/memory_watch, gpu/vulkan/renderer_arena and every gpu/vulkan file that calls
-// Vulkan or SDL). C++ never frees what Rust made, nor the other way round: text
-// crosses as a C string the callee reads during the call, and bytes go back into a
-// buffer the caller reserves (gpu/exports.rs's mw2_cp_save).
+// exports.rs gives the functions the guest code calls by C names, and it alone turns
+// C's pointers into safe types there; what is the system's or a C library's is unsafe
+// by nature, and is kept to itself (guest_memory, platform, windows, install/spawn,
+// cpu_level, crash, fault_text, watchpoint, scan, online/udp, online/steam/client, and
+// of the renderer gpu/texture, gpu/memory_watch, gpu/vulkan/renderer_arena and every
+// gpu/vulkan file that calls Vulkan or SDL).
 //
 // The renderer is in this crate, so the command processor, the renderer and the
 // texture cache inline into one another.

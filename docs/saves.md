@@ -59,7 +59,7 @@ exactly that return and then polls `XGetOverlappedResult`; any other return,
 success included, takes its "the player refused" path.
 
 The memcard code keeps the device each controller saves to in a table of one
-word per controller (`T_DATA_DeviceTable` in `title.h`); zero means nobody has
+word per controller (`T_DATA_DeviceTable` in `title.toml`); zero means nobody has
 chosen, which is what puts the prompt in front of the player. The console
 remembers the choice in the profile, so it is made once ever. Here the table
 starts empty at every launch, so the runtime hooks `Memcard_InitializeSystem`

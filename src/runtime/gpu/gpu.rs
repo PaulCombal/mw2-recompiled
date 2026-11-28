@@ -2,8 +2,8 @@
 // blank, and the interrupts both raise into the title's handler. The consumer owns the
 // renderer: made and started here on the run thread, moved into the consumer, which
 // passes it down to the command processor at each batch, and handed back when the
-// consumer is joined, for the shutdown. The GPU capture (C++, diagnostics) is called
-// through bridge::gpu.
+// consumer is joined, for the shutdown. The GPU capture (diagnostics) is called through
+// bridge::gpu.
 //
 // MW2's D3D9 is statically linked, so it is already recompiled and running: it builds
 // real PM4 command streams and publishes a ring write pointer. The consumer here reads

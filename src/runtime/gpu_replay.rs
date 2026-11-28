@@ -1,4 +1,4 @@
-// MW2_REPLAY_GPU=<dir>: a capture MW2_CAPTURE_GPU took (runtime/gpu/stream_capture.h),
+// MW2_REPLAY_GPU=<dir>: a capture MW2_CAPTURE_GPU took (src/runtime/gpu/stream_capture.rs),
 // fed back to the command processor with no title running, so that two builds, or
 // one build twice, can be compared on the same GPU input (tools/replay_diff.py).
 //
@@ -11,7 +11,8 @@
 // interrupts the stream raises go nowhere.
 
 use crate::log::{log_error, log_info, log_warn};
-use crate::runtime::bridge::{self, replay, run as renderer};
+use crate::runtime::bridge::{self, run as renderer};
+use crate::runtime::gpu::stream_capture::{self as replay, ReplayBatch, ReplayEvent, ReplayPage};
 use crate::runtime::guest_memory::{self, PHYSICAL_BASE};
 use crate::runtime::{crash, kernel, platform};
 use std::ffi::CStr;
@@ -30,7 +31,7 @@ struct Batch {
     ring_dwords: u32,
     pages: Vec<(u32, u32, bool)>, // packet, page, blob, own
     blobs: Vec<u32>,
-    events: Vec<replay::Event>,
+    events: Vec<ReplayEvent>,
 }
 
 struct Capture {
@@ -136,7 +137,7 @@ fn read_capture(folder: &Path) -> Result<Capture, String> {
                         }
                     };
                     let mut event =
-                        replay::Event { kind, packet: decimal(words.next())? as u32, ..replay::Event::default() };
+                        ReplayEvent { kind, packet: decimal(words.next())? as u32, ..ReplayEvent::default() };
                     match event.kind {
                         replay::POOL => {
                             event.a = hex(words.next())?;
@@ -187,8 +188,10 @@ fn from_physical(capture: &Capture, physical: u32) -> u32 {
 /// that runs ends the process from request_exit, once the reports are written.
 pub fn run(dir: &CStr) -> i32 {
     let folder = platform::system_path(dir);
-    let capture = match read_capture(&folder) {
-        Ok(capture) => capture,
+    // Kept to the end of the run, which the replay never returns from once the batches
+    // are fed: the journals the consumer reads point into it.
+    let capture: &'static Capture = match read_capture(&folder) {
+        Ok(capture) => Box::leak(Box::new(capture)),
         Err(why) => {
             log_error!("replay: %s", crate::log::c_string(why).as_c_str());
             return 1;
@@ -209,7 +212,7 @@ pub fn run(dir: &CStr) -> i32 {
     // No title; memory, the physical heap's top, the renderer, the window.
     // The ring's address is checked first: past gpu_initialise a failure leaves by
     // exit_now, as the renderer's threads would make a return's exit abort.
-    let ring = from_physical(&capture, capture.ring_base);
+    let ring = from_physical(capture, capture.ring_base);
     if ring == 0 {
         log_error!("replay: the ring at %08X is above the physical heap's top %08X", capture.ring_base, capture.top);
         return 1;
@@ -225,15 +228,17 @@ pub fn run(dir: &CStr) -> i32 {
 
     // The snapshot, and the command processor as the capture found it.
     let memory = guest_memory::memory();
-    let blob = |id: u32| &capture.blobs[id as usize * PAGE..id as usize * PAGE + PAGE];
+    let blob = |id: u32| -> &'static [u8; PAGE] {
+        capture.blobs[id as usize * PAGE..id as usize * PAGE + PAGE].try_into().unwrap()
+    };
     for &(page, id) in &capture.snapshot {
         memory.store_bytes(page << 12, blob(id));
     }
-    if !replay::restore(&capture.state) {
+    if !replay::replay_restore(&capture.state) {
         log_error!("replay: state.bin is not the command processor's state as this build writes it");
         platform::exit_now(1);
     }
-    replay::begin();
+    replay::replay_begin();
 
     // The ring, read from its first dword.
     memory.store_u32(WRITE_POINTER, 0);
@@ -248,41 +253,24 @@ pub fn run(dir: &CStr) -> i32 {
     let mut timeouts = 0u64;
     // Every batch's journal, made before the first is handed over and kept to the end
     // of the run: a batch the consumer has not finished in 30 s still reads its own.
-    let journal_pages: Vec<Vec<replay::Page>> = capture
-        .batches
-        .iter()
-        .map(|batch| {
-            batch
-                .pages
-                .iter()
-                .zip(&batch.blobs)
-                .map(|(&(packet, page, own), &id)| replay::Page {
-                    packet,
-                    page,
-                    own: u32::from(own),
-                    reserved: 0,
-                    bytes: blob(id).as_ptr(),
-                })
-                .collect()
-        })
-        .collect();
-    let journals: Vec<replay::Batch> = capture
-        .batches
-        .iter()
-        .zip(&journal_pages)
-        .map(|(batch, pages)| replay::Batch {
-            pages: pages.as_ptr(),
-            page_count: pages.len() as u64,
-            events: batch.events.as_ptr(),
-            event_count: batch.events.len() as u64,
-        })
-        .collect();
+    let journals: &'static [ReplayBatch] = Vec::leak(
+        capture
+            .batches
+            .iter()
+            .map(|batch| ReplayBatch {
+                pages: batch
+                    .pages
+                    .iter()
+                    .zip(&batch.blobs)
+                    .map(|(&(packet, page, own), &id)| ReplayPage { packet, page, own, bytes: blob(id) })
+                    .collect(),
+                events: batch.events.clone(),
+            })
+            .collect(),
+    );
     let began = Instant::now();
-    for (number, (batch, journal)) in capture.batches.iter().zip(&journals).enumerate() {
-        // SAFETY: the journal, its pages and the blobs and events they point at live
-        // in `capture`, `journal_pages` and `journals`, which this function holds until
-        // the process ends: it never returns once the batches are fed.
-        unsafe { replay::hand(journal) };
+    for (number, (batch, journal)) in capture.batches.iter().zip(journals).enumerate() {
+        replay::replay_hand(journal);
         // The pages the batch found at its start: through the plain address, so that
         // the write watch takes the faults the title's writes took.
         for (&(packet, page, own), &id) in batch.pages.iter().zip(&batch.blobs) {
@@ -298,7 +286,7 @@ pub fn run(dir: &CStr) -> i32 {
         written = written.wrapping_add(batch.ring_dwords) & mask;
         memory.store_u32(WRITE_POINTER, written);
         let asked = Instant::now();
-        while replay::consumer_read() != written {
+        while replay::replay_consumer_read() != written {
             if asked.elapsed() > Duration::from_secs(30) {
                 timeouts += 1;
                 log_warn!("replay: the consumer did not finish batch %llu in 30 s", number as u64);
@@ -314,7 +302,7 @@ pub fn run(dir: &CStr) -> i32 {
 
     // Two blanks for the last frame to reach the window, then the reports.
     thread::sleep(Duration::from_micros(33_334));
-    replay::finished(timeouts);
+    replay::replay_finished(timeouts);
     crate::runtime::run::request_exit(c"replay finished");
     loop {
         thread::sleep(Duration::from_secs(1));

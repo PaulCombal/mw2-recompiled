@@ -75,7 +75,7 @@ The default build (title update 6) carries every fix. The disc-version build
 (`--tu0`, [building.md](building.md#the-disc-version)) carries the
 multiplayer joinParty fix and the fixes outside the game code.
 
-A hook compiles only when its title's address table (`runtime/title.h`) has the
+A hook compiles only when its title's address table (`src/title.toml`) has the
 entries it names, so each file builds into the titles it applies to and is
 empty in the others; the disc version's table has no entries for the other
 hooks.

@@ -15,7 +15,7 @@
 // makes another (the arena's writes, the occlusion deliveries and the reports use only
 // the statics beside it). It stays in a static rather than in the consumer's own frame
 // because the GPU capture saves it between batches and the replay puts it back before
-// the first, from C++ (gpu/stream_capture.cpp) and from the replay's thread.
+// the first (stream_capture.rs, from the consumer and from the replay's thread).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::hash::{MulBuild, shader_hash};
@@ -37,7 +37,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "diagnostics")]
-use crate::runtime::bridge::stream;
+use crate::runtime::gpu::stream_capture as stream;
 #[cfg(feature = "diagnostics")]
 use std::collections::HashSet;
 

@@ -86,7 +86,7 @@ separates the time, so a command may contain spaces. It is kept in release
 builds.
 
 `src/runtime/console.rs` calls the title's `Cbuf_AddText` (`T_Cbuf_AddText` in
-[`runtime/title.h`](../runtime/title.h)) from `XamInputGetState`, which the title
+[`src/title.toml`](../src/title.toml)) from `XamInputGetState`, which the title
 polls once a frame on its main thread, so a live guest context is always
 available. `Cbuf_AddText` copies its text, so the string only has to outlive the
 call: it is written 256 bytes below the guest stack pointer, and the call is

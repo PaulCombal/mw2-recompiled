@@ -405,7 +405,7 @@ segment end are logged with the pool copies around them.
 MW2 keeps streamed images in a compacting pool. To relocate a block, the pool
 (in the campaign build, `sub_823A5CB8`) allocates the new home, queues the move
 (`sub_823A5780`) and points the image record at the new address. The move is
-flushed through `T_Image_FlushMove` (`runtime/title.h`), which builds a surface
+flushed through `T_Image_FlushMove` (`src/title.toml`), which builds a surface
 header over the two blocks and has the **GPU** copy them: one draw whose vertex
 shader fetches the source and memory-exports it to the destination, with the
 export stream constant in `c0.x`:
