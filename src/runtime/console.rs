@@ -111,24 +111,40 @@ fn next() -> Option<(CString, bool)> {
 /// times has passed, and nothing at all without MW2_CONSOLE.
 pub fn pump(ctx: &mut PPCContext, memory: Memory) {
     let Some((text, placing)) = next() else { return };
-
-    // Cbuf_AddText wants a newline-terminated line, the way a .cfg supplies it.
-    let mut line = [0u8; LONGEST + 2];
+    // On this stack, so that nothing owned is held over the guest call.
+    let mut copy = [0u8; LONGEST + 1];
     let bytes = text.as_bytes();
-    let newline = usize::from(bytes.last() != Some(&b'\n'));
-    let size = bytes.len() + newline;
-    if size > LONGEST {
+    if bytes.len() > LONGEST {
         log_warn!("console: \"%s\" is too long", text.as_c_str());
         return;
     }
-    line[..bytes.len()].copy_from_slice(bytes);
-    line[size - 1] = b'\n';
+    copy[..bytes.len()].copy_from_slice(bytes);
+    let size = bytes.len();
     drop(text);
+    if add_text(ctx, memory, &copy[..size]) && !placing {
+        let shown = CStr::from_bytes_until_nul(&copy).unwrap_or_default();
+        log_info!("console: queued \"%s\" at %.2f s", shown, script().elapsed());
+    }
+}
+
+/// Queues one line into local client 0's command buffer, from a hook on a guest thread.
+/// False, with a warning, for a line too long for it.
+pub fn add_text(ctx: &mut PPCContext, memory: Memory, text: &[u8]) -> bool {
+    // Cbuf_AddText wants a newline-terminated line, the way a .cfg supplies it.
+    let mut line = [0u8; LONGEST + 2];
+    let newline = usize::from(text.last() != Some(&b'\n'));
+    let size = text.len() + newline;
+    if size > LONGEST {
+        log_warn!("console: \"%s\" is too long", crate::log::c_string(text).as_c_str());
+        return false;
+    }
+    line[..text.len()].copy_from_slice(text);
+    line[size - 1] = b'\n';
 
     let sp = ctx.r1.as_u32();
     if sp < 0x1000 {
         log_warn!("console: no guest stack to borrow");
-        return;
+        return false;
     }
 
     let scratch = sp.wrapping_sub(0x100) & !0xF;
@@ -140,11 +156,5 @@ pub fn pump(ctx: &mut PPCContext, memory: Memory) {
         ctx.r4.u64 = u64::from(scratch);
         T_Cbuf_AddText.call(ctx, memory);
     });
-
-    if !placing {
-        line[size - 1] = 0;
-        if let Ok(shown) = CStr::from_bytes_until_nul(&line) {
-            log_info!("console: queued \"%s\" at %.2f s", shown, script().elapsed());
-        }
-    }
+    true
 }

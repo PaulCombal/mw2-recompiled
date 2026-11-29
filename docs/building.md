@@ -413,6 +413,8 @@ README's banner, tiles and headings into `docs/images/readme/`.
 | `src/ui.rs` | the one screen, drawn by hand: a computed backdrop whose smoke drifts, the column of entries, the pane with its cards, progress, slider and picture, the wordmark |
 | `src/preview.rs` | the street FOV shows, drawn at the angle with the game's projection |
 | `src/input.rs` | the keyboard, a controller and the pointer read as Dear ImGui's IO and SDL3 backend read them: its event queue and repeats |
+| `src/mods.rs` | mods: listed, added from a zip file or a web address, enabled for a game, both or neither (`MW2_MODS`), removed ([mods.md](mods.md)) |
+| `src/catalogue.rs` | the curated mods BROWSE lists: the list downloaded and read, a mod's `mod.toml`, a mod installed with its SHA-256 checked ([mods.md](mods.md#curated-mods)) |
 | `src/maps.rs` | custom maps: listed, added (a PC map converted, a 360 one checked, copied, a picture made from the `.iwd`), put in or out of the game, removed ([gameplay.md](gameplay.md)); the PC game's folder, Steam's copy found |
 | `src/precompile.rs` | every shader of the game compiled before it is played ([rendering.md](rendering.md#every-shader-compiled-before-play)), read out by the zone crate and built on the shaders crate, on threads of its own; its log |
 | `src/setup.rs` | the install: checks the disc, gets the update, patches the executables, copies the files, on the `install` crate; the progress a job reports to the window (`Progress`) |
@@ -478,8 +480,8 @@ does the same from a terminal; with no disc it updates the install in place.
 
 The screen is a description (`ui::Frame`) that `src/window.rs` fills each frame from
 a list of entries, each with an action and the text the pane shows for it.
-PROFILES, GRAPHICS, NETWORK, MAPS and REPORT A BUG swap the list for their own (`profile_entries`,
-`graphics_entries`, `network_entries`, `maps_entries`, `report_entries`). MAPS holds CUSTOM MAPS
+PROFILES, GRAPHICS, NETWORK, MAPS, MODS and REPORT A BUG swap the list for their own (`profile_entries`,
+`graphics_entries`, `network_entries`, `maps_entries`, `mods_entries`, `report_entries`). MAPS holds CUSTOM MAPS
 (`MW2_CUSTOM_MAPS`), which turns off at once and on only from a screen that says first what a fastfile
 nobody signed can do (`maps_warning`); PC GAME, the PC game's folder a conversion takes shared pictures and
 sounds from (`maps::pc_game`, a folder dialog); ADD MAP; and one custom map at a time (left and right for
@@ -494,7 +496,13 @@ system's file dialog, or `mw2-launcher --add-map <file>...` from a terminal, and
 files beside it, which share its name (`<map>.ff`, `<map>_load.ff`, `<map>.arena`, `<map>.iwd`). A PC map's fastfiles (`IW4x`, or version 276) are converted first, on the job
 thread the install uses, its progress and CANCEL on the same screen ([maps.md](maps.md)); the
 log of a conversion is kept as `maps/<map>.log`. A 360 fastfile is taken as it is, and refused
-when it is not an unsigned one of the game's own version. An entry with a range (FOV,
+when it is not an unsigned one of the game's own version. MODS ([mods.md](mods.md#the-launcher))
+adds a mod from a zip file (the file dialog, or one dropped on the window while it shows) or a web address
+typed or pasted, past a screen that says first what a mod can do, once a run (`mods_warning`); and
+shows one mod at a time (left and right for another), with ENABLED SP, ENABLED MP, ENABLED BOTH or DISABLED and REMOVE (`src/mods.rs`); BROWSE
+lists the curated mods, one at a time, with INSTALL or UPDATE (`browse_entries`, `src/catalogue.rs`); `mw2-launcher
+--add-mod <zip file or web address>` adds one from a terminal, `--browse-mods` lists the curated ones and
+`--install-mod <name>` installs one of them; `MW2_MODS_INDEX=<address>` names another list, `file://` for a test. An entry with a range (FOV,
 RESOLUTION, ANTIALIASING...) sets `ui::Frame::slider`, and the pane draws a track for it; FOV's also shows a street drawn at the
 angle (`src/preview.rs`), with the game's projection, to say what the number does before the game
 is started. The keys are read as Dear ImGui read them when it drew the window (`src/input.rs`): a
@@ -787,13 +795,15 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `wmapro/` | the XMA frame decoder, a port of FFmpeg's, which the game and the launcher's menu sounds share; LGPL 2.1 or later, see its `NOTICE.md` ([audio.md](audio.md)) |
 | `src/runtime/screen.rs`, `signin.rs`, `friends.rs`, `guide.rs` | the system's screens over the title |
 | `src/runtime/console.rs` | the scripted console: commands into the title's command buffer |
+| `src/runtime/mods.rs` | `MW2_MODS`: the mods that are on, their settings and the fingerprint copies online must share ([mods.md](mods.md)) |
+| `src/runtime/notice.rs` | the notice along the bottom of the screen at a start with mods enabled ([mods.md](mods.md#online)) |
 | `src/runtime/player.rs` | the headless walker and route recorder |
 | `src/runtime/shadow_resolution.rs` | which depth surface the title made for its shadow maps, for `MW2_SHADOW_SCALE` |
 | `src/runtime/render_size.rs` | `MW2_RENDER`: the title's frame and scene sizes, the picture's shape, and 16:9 pictures covering another shape |
 | `src/runtime/stutters.rs`, `pacing_trace.rs` | the stutter detector and the frame pacing timeline |
 | `src/runtime/report.rs` | `MW2_REPORT=1`: the driver's name and a run's performance summary, for a bug report; the GPU's own busy time comes from `src/runtime/gpu/vulkan/gpu_time.rs` |
 | `src/runtime/crash.rs`, `watchpoint.rs` | the fault handler, the write watchpoint |
-| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), the network version (`network_version.rs`), and the security fixes ([security.md](security.md)) |
+| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), mods' settings (`mods.rs`), the network version (`network_version.rs`, and Spec Ops' co-op's, `coop_version.rs`), and the security fixes ([security.md](security.md)) |
 | `src/runtime/gpu/stream_capture.rs`, `src/runtime/gpu_replay.rs` | the GPU capture and its replay (diagnostics) |
 
 ### Tools
@@ -827,6 +837,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | [textures.md](textures.md) | fetch constants, tiling, upload and invalidation |
 | [rendering.md](rendering.md) | render targets, resolves, pipeline state, gamma and MSAA |
 | [gameplay.md](gameplay.md) | getting from the menu into a level |
+| [mods.md](mods.md) | mods: settings run after the startup configs, files in place of the game's |
 | [multiplayer.md](multiplayer.md) | the multiplayer executable and the online services |
 | [relay.md](relay.md) | running a server for NETWORK SERVER, and its protocol |
 | [audio.md](audio.md) | the audio driver and the XMA decoder |

@@ -42,6 +42,9 @@ pub mod guide;
 pub mod install;
 #[deny(unsafe_code)]
 pub mod kernel;
+#[deny(unsafe_code)]
+pub mod mods;
+pub mod notice;
 pub mod online;
 #[deny(unsafe_code)]
 pub mod pacing_trace;

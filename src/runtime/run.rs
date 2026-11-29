@@ -232,6 +232,10 @@ pub fn run(arguments: &[&CStr]) -> i32 {
     };
 
     crash::install();
+    // The game folder known before the service starts: Steam's start says which mods
+    // are on (version::network), which are read from mods/ beside it once, at the first
+    // look (mods.rs).
+    kernel::files::set_game_root(platform::path(&c_path(&game_root)));
     // Logged in before any other thread runs: Steam reads the app id from the
     // environment, which the service sets.
     let _ = online::get();

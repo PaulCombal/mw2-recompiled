@@ -864,7 +864,8 @@ fn check_compiled(instance: &ash::Instance, physical: vk::PhysicalDevice, scaled
     let custom_maps = crate::env::flag(c"MW2_CUSTOM_MAPS");
     // SAFETY: the renderer's physical device, of the shared pipeline's instance.
     let device = unsafe { pipeline::device_id(instance, physical) }.into_bytes();
-    let fingerprint = unsafe { marker::fingerprint(instance, physical, scaled, &c.game_folder, custom_maps) };
+    let mods = crate::runtime::mods::shader_folders();
+    let fingerprint = unsafe { marker::fingerprint(instance, physical, scaled, &c.game_folder, custom_maps, &mods) };
     let mut reason: &'static str = "";
     let mut current = marker::compiled(&fingerprint, scaled, Some(&mut reason));
     let mut why = reason.as_bytes().to_vec();

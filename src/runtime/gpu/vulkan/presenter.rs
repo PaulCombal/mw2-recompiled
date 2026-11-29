@@ -26,7 +26,7 @@ use super::{QueueLock, entry, format_support, gpu_time, util};
 use crate::env;
 use crate::log::{log_info, log_warn};
 use crate::runtime::screen::Image;
-use crate::runtime::{bridge, clock, crash, frame_rate, friends, guide, platform, render_size, signin};
+use crate::runtime::{bridge, clock, crash, frame_rate, friends, guide, notice, platform, render_size, signin};
 use ash::vk;
 use ash::vk::Handle;
 use sdl3_sys::everything as sdl;
@@ -755,14 +755,19 @@ fn window_size(window: *mut sdl::SDL_Window) -> (i32, i32) {
 
 // The system's screen open now, if any, its picture made for a window this tall into
 // its slot: the sign-in screen, the friends list or the guide.
-fn open_picture(window_height: u32, pictures: &mut [Image; 3]) -> Option<usize> {
-    let [signin_picture, friends_picture, guide_picture] = pictures;
+// The notice's picture (notice.rs): laid at the bottom, as it is, without the backdrop.
+const NOTICE: usize = 3;
+
+fn open_picture(window_height: u32, pictures: &mut [Image; 4]) -> Option<usize> {
+    let [signin_picture, friends_picture, guide_picture, notice_picture] = pictures;
     if signin::picture(window_height, signin_picture) {
         Some(0)
     } else if friends::picture(window_height, friends_picture) {
         Some(1)
     } else if guide::picture(window_height, guide_picture) {
         Some(2)
+    } else if notice::picture(window_height, notice_picture) {
+        Some(NOTICE)
     } else {
         None
     }
@@ -782,7 +787,7 @@ const ACQUIRE_WAIT: vk::PipelineStageFlags = vk::PipelineStageFlags::TRANSFER;
 // The system's screens (screen.rs), laid over the frame while one is open: their
 // pictures, the image the one shown is copied to and the buffer it goes by.
 struct Overlay {
-    pictures: [Image; 3], // signin, friends, guide
+    pictures: [Image; 4], // signin, friends, guide, notice
     shown: Option<usize>, // the picture the image holds
     outline: f32,         // and its outline's width
     image: vk::Image,
@@ -1414,6 +1419,9 @@ impl Presenter {
         let device = self.device().clone();
         // SAFETY: the window thread's device, made from this physical device.
         let layered = unsafe { self.backdrop.create(&instance, &device, self.physical, self.swapchain_format) };
+        // The notice is no screen: no backdrop under it, whether it shows or went.
+        let notice = picture.or(self.overlay.shown) == Some(NOTICE);
+        let layered = layered && !notice;
         // The fade goes on after the screen shuts, with the picture it last had.
         let o = &mut self.overlay;
         let now = nanoseconds();
@@ -1487,7 +1495,11 @@ impl Presenter {
             }
         }
         let o = &mut self.overlay;
-        let vk::Offset2D { x: left, y: top } = centred(self.extent, o.width, o.height);
+        let vk::Offset2D { x: left, y: mut top } = centred(self.extent, o.width, o.height);
+        if notice {
+            // Along the bottom, as far above it as a twentieth of the window.
+            top = self.extent.height.saturating_sub(o.height + self.extent.height / 20) as i32;
+        }
 
         // A fade out with no picture any more can only go on as it was laid out.
         if o.layered != layered {

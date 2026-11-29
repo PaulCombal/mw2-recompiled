@@ -15,7 +15,7 @@ use crate::guest::{Memory, Register, kernel_import};
 use crate::log::{c_string, log_info, log_kernel};
 use crate::runtime::platform;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -231,6 +231,35 @@ fn device_root(device: &[u8]) -> (PathBuf, bool) {
     }
 }
 
+// A file of the game's a mod stands in for, or one the game has not got: the folder of
+// the last mod MW2_MODS names that has it (runtime/mods.rs). Only a file: a mod's folder
+// of the game's name does not hide what the game's folder holds.
+fn mod_file(relative: &[u8]) -> Option<(&'static crate::runtime::mods::Mod, PathBuf)> {
+    crate::runtime::mods::mods()
+        .iter()
+        .rev()
+        .find_map(|m| resolve_insensitive(&m.folder, relative).filter(|path| path.is_file()).map(|path| (m, path)))
+}
+
+/// Whether a mod stands in for the game's file at this path below its folder.
+#[cfg(T_DB_StartStream)]
+pub fn from_mod(relative: &[u8]) -> bool {
+    mod_file(&canonical(relative)).is_some()
+}
+
+// A path on a device: on one not mounted, the game folder's, a mod's file first. Each
+// path a mod serves is logged the first time.
+fn resolve_on(root: &Path, writable: bool, relative: &[u8]) -> Option<PathBuf> {
+    if !writable && let Some((m, path)) = mod_file(relative) {
+        static SERVED: Mutex<BTreeSet<Vec<u8>>> = Mutex::new(BTreeSet::new());
+        if SERVED.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_ascii_lowercase()) {
+            log_info!("mods: %s from %s", c_string(relative).as_c_str(), m.name.as_c_str());
+        }
+        return Some(path);
+    }
+    resolve_insensitive(root, relative)
+}
+
 // Where a name that is not there yet would go. Only ever used under a mount, so there is
 // no case-insensitive match to make: this name is the one being created. None when a
 // component is not a name the host can create.
@@ -317,7 +346,7 @@ fn open_file(guest_path: &[u8], desired_access: u32, disposition: u32, options: 
     let (device, relative) = split_device(guest_path);
     let (root, writable) = device_root(&device);
 
-    let found = if relative.is_empty() { None } else { resolve_insensitive(&root, &relative) };
+    let found = if relative.is_empty() { None } else { resolve_on(&root, writable, &relative) };
     let existed = found.is_some();
     let resolved = match found {
         Some(_) if disposition == FILE_CREATE => return Err(STATUS_OBJECT_NAME_COLLISION),
@@ -582,8 +611,8 @@ kernel_import!(NtQueryInformationFile, |ctx, memory| {
 kernel_import!(NtQueryFullAttributesFile, |ctx, memory| {
     let name = object_name(memory, ctx.r3.as_u32());
     let (device, relative) = split_device(&name);
-    let (root, _) = device_root(&device);
-    let resolved = if relative.is_empty() { None } else { resolve_insensitive(&root, &relative) };
+    let (root, writable) = device_root(&device);
+    let resolved = if relative.is_empty() { None } else { resolve_on(&root, writable, &relative) };
     let Some(resolved) = resolved else {
         note_missing(&name);
         ctx.r3.u64 = u64::from(STATUS_OBJECT_NAME_NOT_FOUND);

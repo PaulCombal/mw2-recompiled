@@ -23,6 +23,10 @@
 // sizes, offsets and scripts as they come, so a file made to harm can do
 // whatever a bug in the loader lets it -- the launcher's warning says so
 // before the switch is turned on.
+//
+// A fastfile a mod serves (runtime/mods.rs) is let in the same way without the
+// switch: the mod's folder was named in MW2_MODS by the player, which is the
+// same consent, given for that file.
 
 use crate::env;
 use crate::guest::{Register, guest_hook};
@@ -32,10 +36,19 @@ use std::sync::LazyLock;
 
 static CUSTOM_MAPS: LazyLock<bool> = LazyLock::new(|| env::flag(c"MW2_CUSTOM_MAPS"));
 
+// Whether the zone being started is a mod's fastfile: <name>.ff in the folder of a mod
+// MW2_MODS names, which the open that preceded this one served (kernel/files.rs).
+fn from_mod(memory: crate::guest::Memory, name: u32) -> bool {
+    // A zone's name is at most 64 bytes (XZoneInfo's).
+    let mut file: Vec<u8> = (0..64).map(|i| memory.u8_at(name.wrapping_add(i))).take_while(|&byte| byte != 0).collect();
+    file.extend_from_slice(b".ff");
+    crate::runtime::kernel::files::from_mod(&file)
+}
+
 guest_hook!(T_DB_StartStream, |ctx, memory| {
-    let custom_maps = *CUSTOM_MAPS;
     let signed = ctx.r3.as_u32() != 0;
     let name = memory.u32_at(T_DATA_DB_Load).wrapping_add(8);
+    let custom_maps = *CUSTOM_MAPS || (!signed && from_mod(memory, name));
     if !signed && !custom_maps {
         log_warn!("fastfiles: %s is unsigned, and custom maps are off (MW2_CUSTOM_MAPS)", memory.text(name));
     }

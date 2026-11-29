@@ -37,6 +37,7 @@ them as unset whatever the environment says, and also drops the keys `F5`, `F7`,
 | `MW2_LOG_TIME=1` | | stamps every log line with the time since start |
 | `MW2_CONSOLE="30:map af_caves;45:god"` | R | queues commands into the title's console command buffer at the given wall-clock seconds; see [gameplay.md](gameplay.md) |
 | `MW2_CUSTOM_MAPS=1` | R | the multiplayer loads fastfiles nobody signed: a map converted from the PC game. Off, it refuses them as the console does, and the launcher's shader pass reads only the game's own fastfiles ([gameplay.md](gameplay.md)) |
+| `MW2_MODS=<folder>[:sp\|:mp],...` | R | the mods to load, folders in `mods/` beside the game folder, each for the campaign (`:sp`), the multiplayer (`:mp`) or both (no suffix); a later one decides over an earlier one. A mod's `sp.cfg` or `mp.cfg` runs after the title's startup configs, and its other files stand in for the game's of the same name ([mods.md](mods.md)) |
 | `MW2_NET_LINK=0\|1` | R | whether the Ethernet link is reported up. Default down for the campaign, up for the multiplayer, which starts no match without one |
 | `MW2_NO_AUDIO=1` | R | opens no playback device; the mixer and decoder still run ([audio.md](audio.md)) |
 | `MW2_RUN_SECONDS=<n>` | | reports and exits after n seconds |

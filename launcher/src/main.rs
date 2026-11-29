@@ -9,7 +9,8 @@
 // (settings.rs), the one window a copy (single.rs), the profile screen's work
 // (profile.rs), the bug report (report.rs, scrub.rs), the menu sounds (sound.rs,
 // fastfile.rs), on the game's XMA decoder, starting the game (play.rs, spawn.rs) and the
-// custom maps (maps.rs), on the map converter (mapport/, the mw2-mapport crate).
+// custom maps (maps.rs), on the map converter (mapport/, the mw2-mapport crate), and the
+// mods (mods.rs, and catalogue.rs for the curated ones BROWSE lists).
 //
 // `main` is the C runtime's: the arguments it hands over
 // (Windows' in the code page, which terminal.rs reads the wide command line instead of),
@@ -22,6 +23,7 @@
 
 mod atlas;
 mod boundary;
+mod catalogue;
 mod clock;
 mod cnum;
 mod download;
@@ -30,6 +32,7 @@ mod draw;
 mod fastfile;
 mod input;
 mod maps;
+mod mods;
 mod play;
 mod playerdata_layout;
 mod precompile;

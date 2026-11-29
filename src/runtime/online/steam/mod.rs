@@ -66,16 +66,21 @@ const CLOSED_BY_PEER: i32 = 4;
 const PROBLEM: i32 = 5;
 
 // The public list of system-link games: lobbies with this key, whose value is the
-// release's (version::NETWORK), so that only copies that can play together see each
+// release's and its mods' (version::network), so that only copies that can play together see each
 // other. A listing's "host" is the SteamID that hosts. Nobody joins a listing, but a
 // search never returns a full lobby, so it takes Steam's most members: a stranger
 // cannot hide it by filling it.
 const LISTING_KEY: &CStr = c"mw2recomp";
 const LISTING_MEMBERS: i32 = 250;
 // The disc version and the update do not play together either.
+// With mods on, the whole 64 bits follow (version::network_long), which tell mods apart
+// where the 15 bits may not.
 fn listing_version() -> CString {
     let tu0 = if cfg!(mw2_version_tu0) { "-tu0" } else { "" };
-    c_string(format!("{}{tu0}", version::NETWORK))
+    match crate::runtime::mods::fingerprint() {
+        None => c_string(format!("{}{tu0}", version::network())),
+        Some(_) => c_string(format!("{}{tu0}-{:016x}", version::network(), version::network_long())),
+    }
 }
 // The friends screen's list is built this often while it is asked for, and for this
 // long after.
@@ -97,7 +102,7 @@ pub(crate) fn elsewhere(playing: &[u8]) -> &'static str {
     if title != TITLE.as_bytes() {
         return if title == b"mp" { "In multiplayer" } else { "In the campaign or Spec Ops" };
     }
-    if playing[colon.unwrap() + 1..] == *listing_version().as_bytes() { "" } else { "On another release" }
+    if playing[colon.unwrap() + 1..] == *listing_version().as_bytes() { "" } else { "On another release or mods" }
 }
 // The games Find Game can join: lobbies of their own with this key, again with the
 // release's value, whose "host" is the SteamID hosting and whose "game" is what it

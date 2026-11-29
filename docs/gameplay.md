@@ -54,6 +54,8 @@ A signed file is still checked. Nothing checks an unsigned one: the loader
 takes its sizes, offsets and scripts as they come, which is why the switch is
 off by default and the launcher warns before it turns it on.
 
+A fastfile a mod serves is let in without the switch ([mods.md](mods.md#unsigned-fastfiles)).
+
 ## Movies
 
 Bink is linked into the title (its own `BINK` section) and decodes on the CPU,

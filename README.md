@@ -56,6 +56,7 @@ Not supported: ranked playlists, matchmaking without a [server](#online), and ke
 | **GRAPHICS** | fullscreen, aspect ratio, resolution, stretching, antialiasing, texture filtering, shadows, frame rate limit and field of view (below) |
 | **NETWORK** | how the multiplayer reaches other players: NONE (this PC only), LAN, SERVER or STEAM ([below](#online)) |
 | **MAPS** *(beta)* | ADD MAP converts a map made for the PC game (IW4x). It then shows in a private match under BONUS MAPS. PC GAME points at your copy of the PC game, which such maps borrow pictures and sounds from; it is found on Steam by itself. Some maps don't convert yet, and some that do don't play. |
+| **MODS** | installs a curated mod (BROWSE), adds one from its zip file or web address, and turns mods on or off; online, a copy with mods plays only with players who have the same ones ([docs/mods.md](docs/mods.md)) |
 | **CHECK FOR UPDATES** | installs a newer release over this one |
 | **REPORT A BUG** | runs the game once with its log kept, writes a report and opens a new issue with your system filled in |
 
@@ -116,6 +117,7 @@ What the launcher sets is kept in a file named `.env` beside the executables, on
 | `MW2_SHADOW_SCALE=<2 to 4>` | SHADOWS |
 | `MW2_FPS_LIMIT=<n>` | FPS LIMIT; 0 is no limit |
 | `MW2_FOV=<65 to 120>` | FOV |
+| `MW2_MODS=<folder>[:sp\|:mp],...` | MODS: the mods that are on, folders in `mods/` beside the executables, each for the campaign, the multiplayer or both |
 | `MW2_NO_AUDIO=1` | no sound |
 | `MW2_LOG_FILE=mw2.log` | keeps the log, to attach to a bug report |
 

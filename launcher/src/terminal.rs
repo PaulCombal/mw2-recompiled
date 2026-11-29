@@ -338,6 +338,16 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
     let upgrade = arguments.len() == 1 && is(0, "--upgrade");
     let compile = arguments.len() == 1 && is(0, "--compile-shaders");
     let add_map = arguments.len() >= 2 && is(0, "--add-map");
+    // --add-mod <zip file or URL>: a URL as it is, a file from the terminal's folder.
+    let add_mod = arguments.len() == 2 && is(0, "--add-mod");
+    let mut mod_from = Vec::new();
+    if add_mod {
+        let given = utf8(Path::new(&arguments[1]));
+        mod_from = if crate::mods::is_url(&given) { given } else { utf8(&absolute(Path::new(&arguments[1]))) };
+    }
+    // --browse-mods: the curated mods listed; --install-mod <name>: one of them installed.
+    let browse_mods = arguments.len() == 1 && is(0, "--browse-mods");
+    let install_mod = arguments.len() == 2 && is(0, "--install-mod");
     let mut map_files = Vec::new();
     if add_map {
         map_files = arguments[1..].iter().map(|a| absolute(Path::new(a))).collect();
@@ -359,10 +369,17 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
             play = Action::None;
         }
     }
-    let mut usage =
-        !arguments.is_empty() && !is(0, "--install") && !upgrade && !compile && !add_map && play == Action::None;
+    let mut usage = !arguments.is_empty()
+        && !is(0, "--install")
+        && !upgrade
+        && !compile
+        && !add_map
+        && !add_mod
+        && !browse_mods
+        && !install_mod
+        && play == Action::None;
     let mut i = 1;
-    while i < arguments.len() && !usage && play == Action::None && !add_map {
+    while i < arguments.len() && !usage && play == Action::None && !add_map && !add_mod && !install_mod {
         let text = utf8(Path::new(&arguments[i]));
         if text == b"--update" && i + 1 < arguments.len() {
             i += 1;
@@ -400,6 +417,9 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
                 " --upgrade\n",
                 " --compile-shaders\n",
                 " --add-map <one of a map's files>...\n",
+                " --add-mod <a mod's zip file or its web address>\n",
+                " --browse-mods\n",
+                " --install-mod <a mod --browse-mods lists>\n",
                 " --play campaign|multiplayer [--device <id>]\n",
             ]
             .iter()
@@ -421,6 +441,25 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
         if add_map {
             return add_map_in_terminal(map_files);
         }
+        // A mod's files changed under a running game would change what it reads mid-run,
+        // which the MODS screen refuses too.
+        if (add_mod || install_mod) && crate::play::game_running() {
+            err(b"The game is running. Close it to add a mod.\n");
+            return 1;
+        }
+        if add_mod {
+            let (result, said) = window::run_add_mod(&mod_from, |_| {});
+            let text = [&said[..], b"\n"].concat();
+            if result == Outcome::Done {
+                out(&text);
+                return 0;
+            }
+            err(&text);
+            return 1;
+        }
+        if browse_mods || install_mod {
+            return mods_in_terminal(if install_mod { utf8(Path::new(&arguments[1])) } else { Vec::new() });
+        }
         return install_in_terminal(disc, update);
     }
     // One window a copy (single.rs): a second start brings the first up and ends. The one
@@ -435,4 +474,49 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
         return 0;
     }
     window::run(updated, play, device)
+}
+
+// The curated mods listed, or the one named installed and, when new, turned on.
+fn mods_in_terminal(install: Vec<u8>) -> i32 {
+    let listed = match crate::catalogue::fetch(None) {
+        Ok(listed) => listed,
+        Err(why) => {
+            err(&[&why[..], b"\n"].concat());
+            return 1;
+        }
+    };
+    if install.is_empty() {
+        for each in &listed {
+            let about = &each.about;
+            out(&[
+                &each.name[..],
+                b"  version ",
+                &about.version,
+                b"  ",
+                &about.game,
+                b"\n    ",
+                &about.description,
+                b"\n",
+            ]
+            .concat());
+        }
+        return 0;
+    }
+    let Some(chosen) = listed.iter().find(|each| each.name == install) else {
+        err(&[&b"The list of mods has no "[..], &install, b".\n"].concat());
+        return 1;
+    };
+    match crate::catalogue::install(chosen, None) {
+        Ok(added) => {
+            if !added.replaced {
+                crate::mods::enable_new(&added.name);
+            }
+            out(&[&added.name[..], if added.replaced { &b" is updated.\n"[..] } else { b" is added.\n" }].concat());
+            0
+        }
+        Err(why) => {
+            err(&[&why[..], b"\n"].concat());
+            1
+        }
+    }
 }

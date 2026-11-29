@@ -46,6 +46,10 @@ mod d3d_hooks;
 #[cfg(T_CL_DisconnectReason)]
 mod disconnect_reason_format;
 mod engine_log;
+#[cfg(T_Com_Init)]
+mod mods;
+#[cfg(T_CoopConnectPacket)]
+mod coop_version;
 #[cfg(all(T_CG_ViewFov, T_CG_CullZoom))]
 mod field_of_view;
 #[cfg(all(T_GlassState_Parse, T_MSG_ReadBit, T_MSG_ReadBits, T_STR_BadGlassPieceIndex, T_Com_Error))]

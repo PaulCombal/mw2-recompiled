@@ -338,26 +338,34 @@ a poor connection between players.
 
 ## Versions
 
-Only copies of the same release play together, by the title's own check
-(`src/hooks/network_version.rs`). Its protocol number (`sub_8230A3D8`, 136; 128
-on the disc) carries the console's online-update version in the high half;
-that update never runs here, so the high half carries the release instead:
-`version::Network()`, 15 bits of a hash of the release tag (`MW2_RELEASE_TAG`),
-or of `dev` for a build without one. The low half stays the title's.
+Only copies of the same release and the same mods play together, by the title's own
+checks (`src/hooks/network_version.rs`, `src/hooks/coop_version.rs`). The multiplayer's
+protocol number (`sub_8230A3D8`, 136; 128 on the disc) carries the console's
+online-update version in the high half; that update never runs here, so the high half
+carries the network number instead: `version::network()`, 15 bits of a hash of the
+release tag (`MW2_RELEASE_TAG`, or `dev` for a build without one) and, with mods enabled,
+of the mods' fingerprint ([mods.md](mods.md#online)). Without mods it is the release's
+alone. The low half stays the title's.
 
 - System Link leaves a game of another protocol out of the list
   (CL_ServerInfoPacket).
 - A host refuses a client of another protocol (SV_DirectConnect) with
   `EXE_SERVER_IS_DIFFERENT_VER`, "Server is a different version: &&1". The
   title fills in "1.4", every copy's build number; the runtime puts the host's
-  release there.
+  release and mods there ("dev with mods: mp_test", "v0.9.1 without mods").
 - A party host refuses a member of another protocol
   (PartyHost_HandleJoinPartyRequest); the member sees "Unable to join game
   session", the one message the title has for any refused party join.
+- Find Game lists a game under the protocol (property `0x10000014`) and searches for
+  its own, so a search finds no game of another protocol, on the relay as on Steam.
 - The Steam listing's `mw2recomp` value is the same number, with `-tu0` on the
-  disc version, so a search finds only games it can join.
-
-The campaign's co-op has no version check.
+  disc version, and with mods the whole 64-bit number after it
+  (`version::network_long`), so a search finds only games it can join; a friend's rich
+  presence carries it too, and the friends screen says "On another release or mods" of
+  one who cannot be invited.
+- Spec Ops' online co-op has a check of its own, one protocol byte (27) in the
+  "coopConnect" message, the same in every copy: the joining copy appends its 64-bit
+  number, and the host refuses a message without its own (`coop_version.rs`).
 
 ## Find Game
 

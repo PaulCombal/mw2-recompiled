@@ -191,6 +191,15 @@ fn asked_custom_maps() -> bool {
     }
 }
 
+// The folders of the mods MW2_MODS names, from the environment first, then from .env.
+fn asked_mods() -> Vec<PathBuf> {
+    let list = match variable(c"MW2_MODS") {
+        Some(set) => set.to_bytes().to_vec(),
+        None => settings::mods(),
+    };
+    marker::mod_folders(Path::new(GAME_FOLDER), &list, marker::ModGame::Both)
+}
+
 // The launcher's setting goes as far as the crate's scale.
 const _: () = assert!(shader_build::MAX_SHADOW_SCALE as i32 == settings::MAX_SHADOW_SCALE);
 
@@ -267,7 +276,14 @@ fn find_target(asked: &[u8], error: &mut Vec<u8>) -> Option<Target> {
                 device: unsafe { pipeline::device_id(&instance, physical) }.into_bytes(),
                 card: unsafe { card(&instance, physical) },
                 fingerprint: unsafe {
-                    marker::fingerprint(&instance, physical, scaled, Path::new(GAME_FOLDER), asked_custom_maps())
+                    marker::fingerprint(
+                        &instance,
+                        physical,
+                        scaled,
+                        Path::new(GAME_FOLDER),
+                        asked_custom_maps(),
+                        &asked_mods(),
+                    )
                 },
                 scaled,
             })
@@ -453,7 +469,7 @@ fn run(asked: &[u8], always: bool, progress: Shown<'_>) -> std::result::Result<P
     // ---- every shader of the game, once ------------------------------------------
     // A level's zone is up to 160 MB once inflated, so only a few are read at a time.
     let read_from = Instant::now();
-    let files: Vec<PathBuf> = marker::game_files(Path::new(GAME_FOLDER), asked_custom_maps())
+    let files: Vec<PathBuf> = marker::game_files(Path::new(GAME_FOLDER), asked_custom_maps(), &asked_mods())
         .into_iter()
         .filter(|file| file.extension().is_some_and(|extension| extension == "ff"))
         .collect();

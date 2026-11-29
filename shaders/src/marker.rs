@@ -169,22 +169,93 @@ fn native_order(path: &Path) -> Vec<u32> {
     }
 }
 
-/// The files the pass reads its shaders from: the fastfiles in `game` and the two
-/// executables, which carry a few of their own. The fastfiles are the game's own, from
-/// the disc and the update, unless `custom_maps` (MW2_CUSTOM_MAPS): then every one, a
-/// custom map's included. Without it the multiplayer loads no other, and the pass does
-/// not read one either.
-pub fn game_files(game: &Path, custom_maps: bool) -> Vec<PathBuf> {
+/// Which game loads a mod MW2_MODS names: `name:sp` the campaign (and Special Ops),
+/// `name:mp` the multiplayer, `name` both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModGame {
+    Both,
+    Campaign,
+    Multiplayer,
+}
+
+/// MW2_MODS's entries (separated by commas), in its order: each name and its game. A
+/// name that is not one plain folder name is left out, and an entry of an unknown game.
+pub fn mod_entries(list: &[u8]) -> Vec<(&[u8], ModGame)> {
+    let mut entries = Vec::new();
+    for entry in list.split(|&byte| byte == b',') {
+        let entry = entry.trim_ascii();
+        let (name, game) = match entry.iter().rposition(|&byte| byte == b':') {
+            None => (entry, Some(ModGame::Both)),
+            Some(colon) => (
+                entry[..colon].trim_ascii(),
+                match entry[colon + 1..].trim_ascii() {
+                    b"sp" => Some(ModGame::Campaign),
+                    b"mp" => Some(ModGame::Multiplayer),
+                    _ => None,
+                },
+            ),
+        };
+        let Some(game) = game else { continue };
+        if name.is_empty()
+            || name == b"."
+            || name == b".."
+            || name.iter().any(|&byte| matches!(byte, b'/' | b'\\' | b':' | 0))
+        {
+            continue;
+        }
+        entries.push((name, game));
+    }
+    entries
+}
+
+/// The folders of the mods `list` (MW2_MODS) names for `game`, in its order: `mods/<name>`
+/// beside the game folder. Both: every mod named, whichever game loads it, as the shader
+/// cache holds both games' shaders. A name whose folder is not there gives none.
+pub fn mod_folders(game_folder: &Path, list: &[u8], game: ModGame) -> Vec<PathBuf> {
+    let root = game_folder.parent().unwrap_or(Path::new("")).join("mods");
+    let mut folders = Vec::new();
+    for (name, loaded_by) in mod_entries(list) {
+        if game != ModGame::Both && loaded_by != ModGame::Both && loaded_by != game {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(name) else { continue };
+        let folder = root.join(name);
+        // Windows finds a folder by its name in any case: one mod named twice so loads once.
+        let same = |other: &PathBuf| {
+            if cfg!(windows) { other.as_os_str().eq_ignore_ascii_case(folder.as_os_str()) } else { *other == folder }
+        };
+        if folder.is_dir() && !folders.iter().any(same) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+fn fastfiles_in(folder: &Path, own_only: bool) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if let Ok(entries) = fs::read_dir(game) {
+    if let Ok(entries) = fs::read_dir(folder) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|extension| extension == "ff") && (custom_maps || own_fastfile(&path)) {
+            if path.extension().is_some_and(|extension| extension == "ff") && (!own_only || own_fastfile(&path)) {
                 files.push(path);
             }
         }
     }
     files.sort_by_cached_key(|path| native_order(path));
+    files
+}
+
+/// The files the pass reads its shaders from: the fastfiles in `game` and the two
+/// executables, which carry a few of their own. The fastfiles are the game's own, from
+/// the disc and the update, unless `custom_maps` (MW2_CUSTOM_MAPS): then every one, a
+/// custom map's included. Without it the multiplayer loads no other, and the pass does
+/// not read one either. Then the fastfiles of the mods in `mods` (mod_folders), which
+/// the game loads in place of its own of the same name or as files it has not got.
+pub fn game_files(game: &Path, custom_maps: bool, mods: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = fastfiles_in(game, !custom_maps);
+    for folder in mods {
+        files.extend(fastfiles_in(folder, false));
+    }
     for executable in ["default.xex", "default_mp.xex"] {
         files.push(game.join(executable));
     }
@@ -216,7 +287,7 @@ fn written(metadata: &fs::Metadata) -> i64 {
 
 /// What a cache made now would be good for: a line a fact, as the marker keeps them.
 /// `scaled` is whether either scale is past 1 as the device draws them (shader_build.rs),
-/// which is what the shaders depend on, `custom_maps` as game_files.
+/// which is what the shaders depend on, `custom_maps` and `mods` as game_files.
 ///
 /// # Safety
 /// `physical` is a physical device of `instance`.
@@ -226,6 +297,7 @@ pub unsafe fn fingerprint(
     scaled: bool,
     game: &Path,
     custom_maps: bool,
+    mods: &[PathBuf],
 ) -> Vec<u8> {
     let mut text = format!("build {BUILD_ID}\n").into_bytes();
     let mut p = vk::PhysicalDeviceProperties::default();
@@ -239,12 +311,20 @@ pub unsafe fn fingerprint(
     text.extend_from_slice(format!("cache-format {}\n", hex(&p.pipeline_cache_uuid)).as_bytes());
     text.extend_from_slice(format!("scaled {}\n", if scaled { "yes" } else { "no" }).as_bytes());
     // A file another of the same name and size replaced has another time.
-    for file in game_files(game, custom_maps) {
+    for file in game_files(game, custom_maps, mods) {
         let Ok(metadata) = fs::metadata(&file) else { continue };
         if !metadata.is_file() {
             continue;
         }
         text.extend_from_slice(b"file ");
+        // A mod's by its folder too: it may carry a file of the game's name.
+        if file.parent() != Some(game)
+            && let Some(folder) = file.parent().and_then(Path::file_name)
+        {
+            text.extend_from_slice(b"mods/");
+            text.extend_from_slice(&utf8(Path::new(folder)));
+            text.push(b'/');
+        }
         text.extend_from_slice(&utf8(Path::new(file.file_name().unwrap_or_default())));
         text.extend_from_slice(format!(" {} {}\n", metadata.len(), written(&metadata)).as_bytes());
     }

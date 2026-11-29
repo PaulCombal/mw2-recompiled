@@ -13,12 +13,12 @@ use std::process::Command;
 
 // Hooks per title, version and diagnostics. A build that has a new one says so here.
 const EXPECTED: [(&str, &str, bool, usize); 6] = [
-    ("sp", "tu6", true, 28),
-    ("sp", "tu6", false, 24),
-    ("mp", "tu6", true, 61),
-    ("mp", "tu6", false, 54),
-    ("sp", "tu0", true, 15),
-    ("mp", "tu0", true, 17),
+    ("sp", "tu6", true, 32),
+    ("sp", "tu6", false, 28),
+    ("mp", "tu6", true, 62),
+    ("mp", "tu6", false, 55),
+    ("sp", "tu0", true, 19),
+    ("mp", "tu0", true, 19),
 ];
 
 fn guest(name: &str) -> bool {

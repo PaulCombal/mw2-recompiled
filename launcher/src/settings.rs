@@ -327,6 +327,16 @@ pub fn set_custom_maps(on: bool) {
     change("MW2_CUSTOM_MAPS", on.then(|| b"1".to_vec()));
 }
 
+/// MW2_MODS: the mods the game loads, by folder name, separated by commas, in the order
+/// they apply; the MODS screen writes it.
+pub fn mods() -> Vec<u8> {
+    get("MW2_MODS").unwrap_or_default()
+}
+
+pub fn set_mods(list: &[u8]) {
+    change("MW2_MODS", (!list.is_empty()).then(|| list.to_vec()));
+}
+
 /// MW2_LAUNCHER_SOUNDS: 0 keeps the launcher's menus silent. Written by hand.
 pub fn sounds() -> bool {
     get("MW2_LAUNCHER_SOUNDS").is_none_or(|value| value != b"0")

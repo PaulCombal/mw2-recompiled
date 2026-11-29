@@ -7,10 +7,12 @@
 #![allow(unsafe_code)]
 
 use crate::boundary::{path_of, utf8};
+use crate::catalogue;
 use crate::draw::{DrawList, Texture, point};
 use crate::driver;
 use crate::input::{Input, Key};
 use crate::maps::{self, Map};
+use crate::mods;
 use crate::play::{CAMPAIGN, LAUNCHER, MULTIPLAYER};
 use crate::precompile::{self, Pass};
 use crate::preview::Preview;
@@ -99,6 +101,23 @@ pub enum Action {
     RemoveMap,
     RemoveMapYes,
     RemoveMapNo,
+    // The mods screen: one added from a zip file or a URL, past a warning the first time a
+    // run adds one; one shown at a time, turned on or off, removed after a question; and
+    // the curated ones, browsed one at a time and installed.
+    Mods,
+    BrowseMods,
+    BrowseBack,
+    NextListed,
+    InstallListed,
+    AddModFile,
+    AddModUrl,
+    ModsWarningOn,
+    ModsWarningCancel,
+    NextMod,
+    ModOn,
+    RemoveMod,
+    RemoveModYes,
+    RemoveModNo,
     // The bug report screen: a run of either game with its log kept.
     Report,
     ReportCampaign,
@@ -139,6 +158,8 @@ enum JobKind {
     InstallUpdate,
     Compile,
     AddMap,
+    AddMod,
+    BrowseMods,
 }
 
 // What a job came to.
@@ -149,11 +170,15 @@ struct Ended {
     compiled: Pass,
     // JobKind::CheckUpdate's: the release as the look left it.
     release: Option<Release>,
+    // JobKind::AddMod's: the mod added.
+    added: Option<mods::Added>,
+    // JobKind::BrowseMods's: the mods the list of curated mods names.
+    listed: Option<Vec<catalogue::Listed>>,
 }
 
 impl Ended {
     fn of(result: Outcome, error: impl Into<Vec<u8>>) -> Ended {
-        Ended { result, error: error.into(), compiled: Pass::default(), release: None }
+        Ended { result, error: error.into(), compiled: Pass::default(), release: None, added: None, listed: None }
     }
 }
 
@@ -232,7 +257,7 @@ fn compile_job(then: Action, device: Vec<u8>) -> Job {
         } else {
             Outcome::Failed
         };
-        Ended { result, error: compiled.error.clone(), compiled, release: None }
+        Ended { result, error: compiled.error.clone(), compiled, release: None, added: None, listed: None }
     })
 }
 
@@ -249,6 +274,63 @@ fn add_map_job(files: Vec<PathBuf>, cancellable: bool) -> Job {
         };
         Ended::of(result, said)
     })
+}
+
+// Where a mod is added from.
+#[derive(Clone)]
+enum ModSource {
+    File(PathBuf),
+    Url(Vec<u8>),
+    Listed(catalogue::Listed),
+}
+
+fn add_mod_job(source: ModSource) -> Job {
+    Job::start(JobKind::AddMod, Action::None, move |progress, _| {
+        let added = match &source {
+            ModSource::File(file) => mods::add_file(file, Some(progress)),
+            ModSource::Url(url) => mods::add_url(url, Some(progress)),
+            ModSource::Listed(listed) => catalogue::install(listed, Some(progress)),
+        };
+        match added {
+            Ok(added) => {
+                let said = cat!(added.name, if added.replaced { " is updated." } else { " is added." });
+                Ended { added: Some(added), ..Ended::of(Outcome::Done, said) }
+            }
+            Err(_) if progress.cancelled() => {
+                Ended::of(Outcome::Cancelled, &b"Adding the mod was stopped. Nothing was changed."[..])
+            }
+            Err(why) => Ended::of(Outcome::Failed, why),
+        }
+    })
+}
+
+// The list of curated mods downloaded.
+fn browse_job() -> Job {
+    Job::start(JobKind::BrowseMods, Action::None, move |progress, _| match catalogue::fetch(Some(progress)) {
+        // CANCEL while the download went on, which is let finish: nothing shown.
+        _ if progress.cancelled() => Ended::of(Outcome::Cancelled, Vec::new()),
+        Ok(listed) => Ended { listed: Some(listed), ..Ended::of(Outcome::Done, Vec::new()) },
+        Err(why) => Ended::of(Outcome::Failed, why),
+    })
+}
+
+/// A mod added from a zip file or a URL, for the terminal mode, and what it came to; the
+/// terminal turns a new one on as the screen does.
+pub fn run_add_mod(from: &[u8], watch: impl FnMut(JobView)) -> (Outcome, Vec<u8>) {
+    let source = if mods::is_url(from) { ModSource::Url(from.to_vec()) } else { ModSource::File(path_of(from)) };
+    let mut job = add_mod_job(source);
+    let mut watch = watch;
+    while !job.finished() {
+        std::thread::sleep(Duration::from_millis(250));
+        watch(JobView(&job));
+    }
+    let ended = job.join();
+    if let Some(added) = &ended.added
+        && !added.replaced
+    {
+        mods::enable_new(&added.name);
+    }
+    (ended.result, ended.error)
 }
 
 pub fn amount(done: u64, total: u64) -> String {
@@ -428,6 +510,34 @@ fn network_features(network: settings::Network) -> &'static [&'static str] {
     }
 }
 
+// The mod screen's choice goes ENABLED SP, ENABLED MP, ENABLED BOTH, DISABLED, round.
+fn next_game(game: Option<mods::ModGame>) -> Option<mods::ModGame> {
+    use mods::ModGame::*;
+    match game {
+        None => Some(Campaign),
+        Some(Campaign) => Some(Multiplayer),
+        Some(Multiplayer) => Some(Both),
+        Some(Both) => None,
+    }
+}
+
+fn game_label(game: Option<mods::ModGame>) -> &'static str {
+    match game {
+        Some(mods::ModGame::Campaign) => "ENABLED SP",
+        Some(mods::ModGame::Multiplayer) => "ENABLED MP",
+        Some(mods::ModGame::Both) => "ENABLED BOTH",
+        None => "DISABLED",
+    }
+}
+
+fn game_name(game: mods::ModGame) -> &'static str {
+    match game {
+        mods::ModGame::Campaign => "the campaign and Special Ops",
+        mods::ModGame::Multiplayer => "the multiplayer",
+        mods::ModGame::Both => "both games",
+    }
+}
+
 // As C's toupper in the C locale: the ASCII letters.
 fn upper(text: &[u8]) -> Vec<u8> {
     text.to_ascii_uppercase()
@@ -485,6 +595,16 @@ enum Field {
     Name,
     Server,
     Password,
+    ModUrl,
+}
+
+// What adding a mod goes on to once the warning is passed: the file dialog, the URL
+// typed, or a file dropped on the window.
+#[derive(Clone)]
+enum ModsNext {
+    Dialog,
+    Typing,
+    Source(ModSource),
 }
 
 // RANK and PRESTIGE as moved on the screen, by the player's stats file; 0 and -1 are not
@@ -545,6 +665,15 @@ struct App {
     map_list: Vec<Map>, // read when the screen opens and after each change
     map_index: usize,   // the one shown
     map_removing: bool, // REMOVE asks first
+    mods_screen: bool,
+    mods_warning: Option<ModsNext>, // what an add goes on to past the warning
+    mods_trusted: bool,             // the warning was passed: not shown again this run
+    mod_list: Vec<mods::Mod>,       // read when the screen opens and after each change
+    mod_index: usize,               // the one shown
+    mod_removing: bool,             // REMOVE asks first
+    browsing: bool,                 // BROWSE's list shows in place of the mods there
+    listed: Vec<catalogue::Listed>, // what it lists, downloaded each time BROWSE is chosen
+    listed_index: usize,            // the one shown
     // What FPS LIMIT goes through: the console's 60, two rates screens commonly have, and
     // none. A screen at another rate has its own in place of the common one nearest to
     // it, and until the player chooses, the limit is the screen's.
@@ -597,6 +726,15 @@ impl App {
             map_list: Vec::new(),
             map_index: 0,
             map_removing: false,
+            mods_screen: false,
+            mods_warning: None,
+            mods_trusted: false,
+            mod_list: Vec::new(),
+            mod_index: 0,
+            mod_removing: false,
+            browsing: false,
+            listed: Vec::new(),
+            listed_index: 0,
             fps_limits: [settings::CONSOLE_FPS, 120, 144, 0],
             screen_fps: settings::CONSOLE_FPS,
             recording: false,
@@ -626,6 +764,34 @@ impl App {
         self.message_is_error = true;
         self.message_focus = self.focus;
         true
+    }
+
+    fn read_mods(&mut self) {
+        self.mod_list = mods::list();
+        self.mod_index = if self.mod_list.is_empty() { 0 } else { self.mod_index.min(self.mod_list.len() - 1) };
+    }
+
+    // A mod's files changed under a running game would change what it reads mid-run.
+    fn mods_busy(&mut self) -> bool {
+        if !play::game_running() {
+            return false;
+        }
+        self.message = b"The game is running. Close it to add or remove a mod.".to_vec();
+        self.message_is_error = true;
+        self.message_focus = self.focus;
+        true
+    }
+
+    // Adding a mod, past the warning: the file dialog, the URL typed, or the file dropped.
+    fn add_mod(&mut self, next: ModsNext) {
+        match next {
+            ModsNext::Dialog => self.ask(Action::AddModFile, c"Mod archive", c"zip", false),
+            ModsNext::Typing => self.start_typing(Field::ModUrl, Vec::new()),
+            ModsNext::Source(source) => {
+                self.message_focus = self.focus;
+                self.job = Some(add_mod_job(source));
+            }
+        }
     }
 
     fn find_screen_rate(&mut self) {
@@ -792,7 +958,13 @@ impl App {
                     self.compile(action, Vec::new());
                 }
             }
-            Action::Profile | Action::Report | Action::Graphics | Action::Network | Action::Maps | Action::Back => {
+            Action::Profile
+            | Action::Report
+            | Action::Graphics
+            | Action::Network
+            | Action::Maps
+            | Action::Mods
+            | Action::Back => {
                 let leaving_profile = self.profile_screen;
                 self.game_running = action == Action::Profile && play::game_running();
                 self.game_checked = Instant::now();
@@ -806,6 +978,14 @@ impl App {
                 self.map_index = 0;
                 if self.maps_screen {
                     self.read_maps();
+                }
+                self.mods_screen = action == Action::Mods;
+                self.mods_warning = None;
+                self.mod_removing = false;
+                self.mod_index = 0;
+                self.browsing = false;
+                if self.mods_screen {
+                    self.read_mods();
                 }
                 self.message.clear();
                 self.message_is_error = false;
@@ -909,6 +1089,100 @@ impl App {
                     self.message_focus = -1;
                 }
             }
+            Action::AddModFile | Action::AddModUrl => {
+                if self.mods_busy() {
+                    return;
+                }
+                self.message.clear();
+                let next = if action == Action::AddModFile { ModsNext::Dialog } else { ModsNext::Typing };
+                if self.mods_trusted {
+                    self.add_mod(next);
+                } else {
+                    self.mods_warning = Some(next);
+                    self.focus_placed = false;
+                }
+            }
+            Action::ModsWarningOn | Action::ModsWarningCancel => {
+                let next = self.mods_warning.take();
+                self.focus_placed = false;
+                if action == Action::ModsWarningOn
+                    && let Some(next) = next
+                {
+                    // Back on the entry the add came from, whose pane shows the address
+                    // typed or the add's message: ADD FROM WEB ADDRESS for the one, ADD
+                    // FROM FILE for a file, INSTALL for a listed mod.
+                    self.focus =
+                        if matches!(next, ModsNext::Typing | ModsNext::Source(ModSource::Url(_))) { 2 } else { 1 };
+                    self.focus_placed = true;
+                    self.mods_trusted = true;
+                    self.add_mod(next);
+                }
+            }
+            Action::BrowseMods => {
+                self.message.clear();
+                self.message_focus = self.focus;
+                self.job = Some(browse_job());
+            }
+            Action::BrowseBack => {
+                self.browsing = false;
+                self.message.clear();
+                self.focus_placed = false;
+            }
+            Action::NextListed => {
+                if !self.listed.is_empty() {
+                    self.listed_index = (self.listed_index + 1) % self.listed.len();
+                }
+                self.message.clear();
+            }
+            Action::InstallListed => {
+                if self.mods_busy() || self.listed_index >= self.listed.len() {
+                    return;
+                }
+                self.message.clear();
+                let next = ModsNext::Source(ModSource::Listed(self.listed[self.listed_index].clone()));
+                if self.mods_trusted {
+                    self.add_mod(next);
+                } else {
+                    self.mods_warning = Some(next);
+                    self.focus_placed = false;
+                }
+            }
+            Action::NextMod => {
+                if !self.mod_list.is_empty() {
+                    self.mod_index = (self.mod_index + 1) % self.mod_list.len();
+                }
+                self.message.clear();
+            }
+            Action::ModOn => {
+                if self.mod_index < self.mod_list.len() {
+                    let m = self.mod_list[self.mod_index].clone();
+                    mods::set_game(&m.name, next_game(m.game));
+                    self.message.clear();
+                    self.read_mods();
+                }
+            }
+            Action::RemoveMod => {
+                if self.mods_busy() {
+                    return;
+                }
+                self.mod_removing = true;
+                self.focus_placed = false;
+            }
+            Action::RemoveModYes | Action::RemoveModNo => {
+                self.mod_removing = false;
+                self.focus_placed = false;
+                if action == Action::RemoveModYes && self.mod_index < self.mod_list.len() && !self.mods_busy() {
+                    let name = self.mod_list[self.mod_index].name.clone();
+                    let removed = mods::remove(&name);
+                    self.message_is_error = removed.is_err();
+                    self.message = match removed {
+                        Ok(()) => cat!(name, " is removed."),
+                        Err(why) => cat!(name, " could not be removed: ", why),
+                    };
+                    self.read_mods();
+                    self.message_focus = -1;
+                }
+            }
             Action::AspectRatio => settings::next_aspect_ratio(),
             Action::Resolution | Action::Antialiasing | Action::Anisotropy | Action::Shadows => {
                 // Choosing goes one step up the slider, and round to its start.
@@ -970,6 +1244,7 @@ impl App {
             Field::Name => self.typed.len() < 15 && (c.is_ascii_alphanumeric() || c == b' '),
             Field::Server => self.typed.len() < 253 && c > b' ' && c < 0x7F,
             Field::Password => self.typed.len() < 63 && c > b' ' && c < 0x7F,
+            Field::ModUrl => self.typed.len() < 2000 && c > b' ' && c < 0x7F,
         }
     }
 
@@ -1025,6 +1300,16 @@ impl App {
         match self.field {
             Field::Server => settings::set_server(&self.typed),
             Field::Password => settings::set_server_password(&self.typed),
+            Field::ModUrl => {
+                if mods::is_url(&self.typed) {
+                    let url = std::mem::take(&mut self.typed);
+                    self.add_mod(ModsNext::Source(ModSource::Url(url)));
+                } else if !self.typed.is_empty() {
+                    self.message = b"That is not a web address: it starts with https://.".to_vec();
+                    self.message_is_error = true;
+                    self.message_focus = self.focus;
+                }
+            }
             Field::Name => {
                 let id = self.players[self.player].id;
                 let done = profile::rename(id, &self.typed);
@@ -1789,6 +2074,229 @@ impl App {
         entries
     }
 
+    // The mods screen.
+    fn mods_entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
+        let back = |entries: &mut Vec<Entry>| {
+            let mut back = Entry::new(Action::Back, "BACK", "", "");
+            back.shown.rule_above = true;
+            entries.push(back);
+        };
+        if self.mods_warning.is_some() {
+            let warning = "A mod is made by somebody else, and nothing checks it. It can hold scripts the game runs and \
+                           data the game reads as it is, trusting that nothing in it is wrong: unlike the game's own \
+                           files, which are signed, a mod's are loaded without a check. A mod made to do harm, or only a \
+                           broken one, can crash the game or change how it plays. At worst it can take the game over, \
+                           and with it reach whatever your account on this computer can: your files and your network.\n\n\
+                           Only add mods from people you trust, downloaded from where they published them. A mod that is \
+                           off is not loaded.";
+            entries.push(Entry::new(Action::ModsWarningCancel, "GO BACK", "BEFORE ADDING A MOD", warning));
+            let mut on = Entry::new(Action::ModsWarningOn, "ADD IT", "BEFORE ADDING A MOD", warning);
+            on.shown.rule_above = true;
+            entries.push(on);
+            return entries;
+        }
+        if self.mod_removing && self.mod_index < self.mod_list.len() {
+            let m = &self.mod_list[self.mod_index];
+            let text = "Its folder in the mods folder beside the launcher is deleted.";
+            let heading = cat!("REMOVE ", upper(&m.name), "?");
+            let mut keep = Entry::new(Action::RemoveModNo, "KEEP IT", "", text);
+            let mut remove = Entry::new(Action::RemoveModYes, "REMOVE", "", text);
+            for entry in [&mut keep, &mut remove] {
+                entry.heading = heading.clone();
+            }
+            remove.shown.rule_above = true;
+            entries.push(keep);
+            entries.push(remove);
+            return entries;
+        }
+        if self.browsing && !self.listed.is_empty() {
+            return self.browse_entries();
+        }
+        entries.push(Entry::new(
+            Action::BrowseMods,
+            "BROWSE",
+            "BROWSE",
+            "The mods the MW2 Recompiled project has looked at and lists, downloaded from its list of mods: one at a \
+             time, what each does, and INSTALL.",
+        ));
+        let mut file = Entry::new(
+            Action::AddModFile,
+            "ADD FROM FILE",
+            "ADD FROM FILE",
+            "Choose the mod's zip file, or drop it on this window. The launcher unpacks it into the mods folder \
+             beside it, in a folder named after the mod, and enables it for both games; the zip file stays where it is. A mod \
+             of the same name is replaced by it.",
+        );
+        file.shown.rule_above = true;
+        entries.push(file);
+        let typing = self.typing && self.field == Field::ModUrl;
+        entries.push(Entry::new(
+            Action::AddModUrl,
+            "ADD FROM WEB ADDRESS",
+            "ADD FROM WEB ADDRESS",
+            if typing {
+                cat!("Address: ", self.typed, "_\n\nCTRL+V pastes. ENTER downloads it, ESC leaves it.")
+            } else {
+                b"Type or paste the web address of the mod's zip file, such as https://example.com/mod.zip, and the \
+                  launcher downloads it and adds it as ADD FROM FILE does."
+                    .to_vec()
+            },
+        ));
+        if self.mod_list.is_empty() {
+            back(&mut entries);
+            return entries;
+        }
+
+        // One mod at a time, and what can be done with it.
+        let m = &self.mod_list[self.mod_index.min(self.mod_list.len() - 1)];
+        let on_count = self.mod_list.iter().filter(|m| m.game.is_some()).count();
+        let mut about = Vec::new();
+        for (lines, title) in [(m.campaign_settings, "the campaign"), (m.multiplayer_settings, "the multiplayer")] {
+            if lines != 0 {
+                about = cat!(
+                    about,
+                    "Settings for ",
+                    title,
+                    ": ",
+                    number(lines),
+                    if lines == 1 { " line" } else { " lines" },
+                    ".\n"
+                );
+            }
+        }
+        if !m.files.is_empty() {
+            let shown: Vec<&[u8]> = m.files.iter().take(6).map(Vec::as_slice).collect();
+            about = cat!(
+                about,
+                "Files in place of the game's: ",
+                shown.join(&b", "[..]),
+                if m.files.len() > 6 { cat!(" and ", number(m.files.len() - 6), " more") } else { Vec::new() },
+                ".\n"
+            );
+        }
+        if about.is_empty() {
+            about = b"Its folder holds nothing the game loads.\n".to_vec();
+        }
+        // What its mod.toml says, a curated mod's.
+        if !m.about.version.is_empty() {
+            about = cat!("Version ", m.about.version, ".\n", about);
+        }
+        if !m.about.description.is_empty() {
+            about = cat!(m.about.description, "\n\n", about);
+        }
+        about = cat!(
+            about,
+            "\n",
+            match m.game {
+                Some(game) if on_count > 1 => cat!(
+                    "Enabled for ",
+                    game_name(game),
+                    ", ",
+                    number(m.order),
+                    " of ",
+                    number(on_count),
+                    " enabled: a mod later in that order decides over an earlier one."
+                ),
+                Some(game) => cat!("Enabled for ", game_name(game), "."),
+                None => b"Disabled: neither game loads it.".to_vec(),
+            },
+            " A change applies from the next time the game is started.\n\nOnline, with mods enabled, you only play \
+             with people who have the same mods enabled."
+        );
+        let heading = upper(&m.name);
+        let mut pick = Entry::new(Action::NextMod, heading.clone(), "", about.clone());
+        pick.shown.tag = cat!(number(self.mod_index + 1), " OF ", number(self.mod_list.len()));
+        pick.shown.rule_above = true;
+        let place = Entry::new(
+            Action::ModOn,
+            game_label(m.game),
+            "",
+            cat!(
+                about,
+                "\n\nChoose to ",
+                match next_game(m.game) {
+                    Some(game) if m.game.is_none() =>
+                        cat!("enable it for ", game_name(game), ", after the others that are enabled."),
+                    Some(game) => cat!("enable it for ", game_name(game), " instead."),
+                    None => b"disable it.".to_vec(),
+                }
+            ),
+        );
+        let remove = Entry::new(
+            Action::RemoveMod,
+            "REMOVE",
+            "",
+            "Deletes the mod's folder in the mods folder beside the launcher. A question comes first.",
+        );
+        entries.push(pick);
+        entries.push(place);
+        entries.push(remove);
+        for entry in entries.iter_mut().rev().take(3) {
+            entry.heading = heading.clone();
+        }
+        back(&mut entries);
+        entries
+    }
+
+    // BROWSE: the curated mods, one at a time, and INSTALL.
+    fn browse_entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
+        let listed = &self.listed[self.listed_index.min(self.listed.len() - 1)];
+        let about = &listed.about;
+        let installed = self.mod_list.iter().find(|m| m.name == listed.name);
+        let mut text = about.description.clone();
+        let game = match about.game.as_slice() {
+            b"campaign" => "For the campaign and Special Ops.",
+            b"multiplayer" => "For the multiplayer.",
+            b"both" => "For the campaign, Special Ops and the multiplayer.",
+            _ => "",
+        };
+        let mut facts = game.as_bytes().to_vec();
+        if !about.version.is_empty() {
+            facts = cat!(facts, if facts.is_empty() { "" } else { " " }, "Version ", about.version, ".");
+        }
+        if !about.author.is_empty() {
+            facts = cat!(facts, if facts.is_empty() { "" } else { " " }, "By ", about.author, ".");
+        }
+        if !facts.is_empty() {
+            text = cat!(text, if text.is_empty() { "" } else { "\n\n" }, facts);
+        }
+        let same = installed.is_some_and(|m| m.about.version == about.version);
+        let state = match installed {
+            None => b"Not installed.".to_vec(),
+            Some(m) if same => match m.game {
+                Some(game) => cat!("Installed, enabled for ", game_name(game), "."),
+                None => b"Installed, disabled.".to_vec(),
+            },
+            Some(m) if m.about.version.is_empty() => b"A mod of that name is installed, of no version.".to_vec(),
+            Some(m) => cat!("Installed: version ", m.about.version, "."),
+        };
+        text = cat!(text, "\n\n", state);
+        let heading = upper(if about.title.is_empty() { &listed.name } else { &about.title });
+        let mut pick = Entry::new(Action::NextListed, heading.clone(), heading.clone(), text.clone());
+        pick.shown.tag = cat!(number(self.listed_index + 1), " OF ", number(self.listed.len()));
+        let (label, does) = match installed {
+            None => (
+                "INSTALL",
+                "Downloads it, checks that it is the archive the list names, and adds it to the mods folder beside \
+                 the launcher, enabled for the game it is for.",
+            ),
+            Some(_) if same => ("INSTALL AGAIN", "Downloads it again in place of the one installed."),
+            Some(_) => (
+                "UPDATE",
+                "Downloads this version in place of the one installed, which stays enabled or disabled as it is.",
+            ),
+        };
+        let install = Entry::new(Action::InstallListed, label, heading, cat!(text, "\n\n", does));
+        entries.push(pick);
+        entries.push(install);
+        let mut back = Entry::new(Action::BrowseBack, "BACK", "", "");
+        back.shown.rule_above = true;
+        entries.push(back);
+        entries
+    }
+
     // A file the dialog returned, or one dropped on the window.
     fn take(&mut self, for_action: Action, path: &[u8], paths: &[Vec<u8>]) {
         if self.job.is_some() {
@@ -1813,6 +2321,10 @@ impl App {
             return;
         }
         if path.is_empty() {
+            return;
+        }
+        if for_action == Action::AddModFile {
+            self.add_mod(ModsNext::Source(ModSource::File(path_of(path))));
             return;
         }
         if for_action == Action::PcGame {
@@ -1849,6 +2361,7 @@ impl App {
                         match for_action {
                             Action::AddMap =>
                                 " Copy the map's three files into the game folder beside the launcher instead.",
+                            Action::AddModFile => " Drop the mod's zip file on this window instead.",
                             Action::PcGame =>
                                 " Write MW2_PC_GAME=<the PC game's folder> in the .env file beside the launcher instead.",
                             _ =>
@@ -1945,6 +2458,41 @@ impl App {
             self.message_is_error = ended.result != Outcome::Done;
             self.read_maps();
             // Back on ADD MAP, which the message is shown on.
+            self.focus = self.message_focus.max(0);
+            self.focus_placed = true;
+        }
+
+        if self.job.as_ref().is_some_and(|job| job.finished() && job.kind == JobKind::BrowseMods) {
+            let ended = self.job.take().unwrap().join();
+            self.message_is_error = ended.result == Outcome::Failed;
+            self.message = ended.error;
+            if let Some(listed) = ended.listed {
+                self.listed = listed;
+                self.listed_index = 0;
+                self.browsing = true;
+                self.read_mods();
+                self.focus = 0;
+            } else {
+                self.focus = self.message_focus.max(0);
+            }
+            self.focus_placed = true;
+        }
+
+        if self.job.as_ref().is_some_and(|job| job.finished() && job.kind == JobKind::AddMod) {
+            let ended = self.job.take().unwrap().join();
+            self.message = ended.error;
+            self.message_is_error = ended.result == Outcome::Failed;
+            self.read_mods();
+            // A new mod is on, after the others; one updated keeps how it was. Shown.
+            if let Some(added) = ended.added {
+                if !added.replaced {
+                    mods::enable_new(&added.name);
+                    self.read_mods();
+                }
+                if let Some(at) = self.mod_list.iter().position(|m| m.name == added.name) {
+                    self.mod_index = at;
+                }
+            }
             self.focus = self.message_focus.max(0);
             self.focus_placed = true;
         }
@@ -2095,6 +2643,8 @@ impl App {
                 Some(JobKind::Install) => "INSTALLING",
                 Some(JobKind::Compile) => "SHADERS",
                 Some(JobKind::AddMap) => "ADDING A MAP",
+                Some(JobKind::AddMod) => "ADDING A MOD",
+                Some(JobKind::BrowseMods) => "BROWSE",
                 _ => "UPDATES",
             };
             add(&mut entries, Action::Cancel, "CANCEL", true, heading, Vec::new());
@@ -2114,6 +2664,9 @@ impl App {
         }
         if self.maps_screen {
             return self.maps_entries();
+        }
+        if self.mods_screen {
+            return self.mods_entries();
         }
         let installed = self.state == State::Installed;
         let (campaign, multiplayer) = (is_file(CAMPAIGN), is_file(MULTIPLAYER));
@@ -2228,6 +2781,18 @@ impl App {
                 .to_vec(),
         );
         entries[at].shown.tag = b"BETA".to_vec();
+        add(
+            &mut entries,
+            Action::Mods,
+            "MODS",
+            true,
+            "MODS",
+            b"Mods change the game without changing its files: settings it starts with, or files it loads in place \
+              of its own, such as new game modes. Browse the curated ones, add others from a zip file or a web \
+              address, and enable each for the campaign, the multiplayer or both. Online, with mods enabled, you only play with people who have the \
+              same mods enabled."
+                .to_vec(),
+        );
 
         // The copy itself. A build nobody released has no version to compare.
         let current = mw2_launcher::current();
@@ -2387,8 +2952,21 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 // is what is asked for, the file is the update.
                 if kind == sdl::SDL_EVENT_DROP_FILE && !event.drop.data.is_null() {
                     let path = CStr::from_ptr(event.drop.data).to_bytes().to_vec();
-                    let for_action = if app.needs_update_file { Action::ChooseUpdate } else { Action::Install };
-                    app.take(for_action, &path, &[]);
+                    // On the mods screen, a mod's archive to add.
+                    if app.mods_screen {
+                        if app.job.is_none() && !app.mods_busy() {
+                            let source = ModsNext::Source(ModSource::File(path_of(&path)));
+                            if app.mods_trusted {
+                                app.add_mod(source);
+                            } else {
+                                app.mods_warning = Some(source);
+                                app.focus_placed = false;
+                            }
+                        }
+                    } else {
+                        let for_action = if app.needs_update_file { Action::ChooseUpdate } else { Action::Install };
+                        app.take(for_action, &path, &[]);
+                    }
                 }
             }
             app.poll();
@@ -2426,9 +3004,11 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             }
             app.focus = app.focus.clamp(0, count - 1);
             let mut chosen = if input.pressed(&CHOOSE, false) { app.focus } else { -1 };
-            // While a name is typed the keys are its letters, and the entry stays.
+            // While a name is typed the keys are its letters, and the entry stays: in this
+            // frame's list, which the key that ended the typing may have shortened (a mod's
+            // address starts its download).
             if app.typing || typed {
-                app.focus = focus_before;
+                app.focus = focus_before.clamp(0, count - 1);
                 chosen = -1;
             } else if (app.job_shown() || app.starting()) && input.pressed(&BACK, false) {
                 if let Some(job) = &app.job {
@@ -2443,6 +3023,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 || app.graphics_screen
                 || app.network_screen
                 || app.maps_screen
+                || app.mods_screen
                 || (app.report_screen && !app.recording))
                 && input.pressed(&BACK, false)
             {
@@ -2451,6 +3032,12 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     Action::CustomMapsCancel
                 } else if app.map_removing {
                     Action::RemoveMapNo
+                } else if app.mods_warning.is_some() {
+                    Action::ModsWarningCancel
+                } else if app.mod_removing {
+                    Action::RemoveModNo
+                } else if app.browsing {
+                    Action::BrowseBack
                 } else {
                     Action::Back
                 });
@@ -2520,7 +3107,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             let shown_here = app.message_focus < 0 || app.focus == app.message_focus;
             let shows_message = if app.report_screen {
                 !app.message.is_empty() && !app.recording && shown_here
-            } else if app.profile_screen || app.maps_screen {
+            } else if app.profile_screen || app.maps_screen || app.mods_screen {
                 !app.message.is_empty() && shown_here
             } else {
                 !app.message.is_empty()
@@ -2582,6 +3169,10 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     match job.kind {
                         JobKind::CheckUpdate => b"Looking for a newer version...".to_vec(),
                         JobKind::InstallUpdate => b"The launcher starts again when it is done.".to_vec(),
+                        JobKind::BrowseMods => b"Looking for the list of mods...".to_vec(),
+                        JobKind::AddMod => b"The mod is added to the mods folder beside the launcher. A download \
+                                             being made is let finish before CANCEL stops it."
+                            .to_vec(),
                         JobKind::AddMap => {
                             b"The map was made for the PC game: it is converted for the Xbox 360, with what it needs \
                                              from the game's own files. It takes a minute or so."
@@ -2609,8 +3200,12 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             if !app.updated.is_empty() {
                 frame.status = cat!("Updated to ", app.updated, ". ", frame.status);
             }
-            let screen =
-                app.profile_screen || app.report_screen || app.graphics_screen || app.network_screen || app.maps_screen;
+            let screen = app.profile_screen
+                || app.report_screen
+                || app.graphics_screen
+                || app.network_screen
+                || app.maps_screen
+                || app.mods_screen;
             frame.hint = if app.recording {
                 Vec::new()
             } else if screen {
@@ -2633,6 +3228,34 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     sound::play(Clip::Over);
                 }
                 frame.hint = b"LEFT AND RIGHT FOR ANOTHER MAP, ESC OR (B) TO GO BACK".to_vec();
+            }
+            if current.action == Action::NextListed && app.listed.len() > 1 {
+                let count = app.listed.len();
+                if input.pressed(&LEFT, true) {
+                    app.listed_index = (app.listed_index + count - 1) % count;
+                    app.message.clear();
+                    sound::play(Clip::Over);
+                }
+                if input.pressed(&RIGHT, true) {
+                    app.listed_index = (app.listed_index + 1) % count;
+                    app.message.clear();
+                    sound::play(Clip::Over);
+                }
+                frame.hint = b"LEFT AND RIGHT FOR ANOTHER MOD, ESC OR (B) TO GO BACK".to_vec();
+            }
+            if current.action == Action::NextMod && app.mod_list.len() > 1 {
+                let count = app.mod_list.len();
+                if input.pressed(&LEFT, true) {
+                    app.mod_index = (app.mod_index + count - 1) % count;
+                    app.message.clear();
+                    sound::play(Clip::Over);
+                }
+                if input.pressed(&RIGHT, true) {
+                    app.mod_index = (app.mod_index + 1) % count;
+                    app.message.clear();
+                    sound::play(Clip::Over);
+                }
+                frame.hint = b"LEFT AND RIGHT FOR ANOTHER MOD, ESC OR (B) TO GO BACK".to_vec();
             }
             frame.picture = pictures.get(renderer, &current.picture);
 

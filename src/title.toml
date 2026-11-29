@@ -42,6 +42,7 @@ T_Job_WaitPredicate = "sub_823F0C80"
 
 # the engine
 T_Com_Error                = "sub_82281FA0"
+T_Com_Init                 = "sub_82282500"   # the engine's start, which queues the startup configs (src/hooks/mods.rs)
 T_Com_Printf               = "sub_8227F448"
 T_Com_DPrintf              = "sub_8227F540"
 T_Com_PrintError           = "sub_8227F5E0"
@@ -382,10 +383,19 @@ T_Job_WaitPredicate = "sub_823B7840"
 
 # the engine
 T_Com_Error                = "sub_822830F0"
+T_Com_Init                 = "sub_82283650"   # the engine's start, which queues the startup configs (src/hooks/mods.rs)
 T_Com_Printf               = "sub_82280908"
 T_Cbuf_AddText             = "sub_8227CF20"
 T_DB_MissingAsset          = "sub_82172340"
 T_Memcard_InitializeSystem = "sub_8230DF90"
+
+# Spec Ops' online co-op (src/hooks/coop_version.rs): the "connect" command, which sends
+# the host "coopConnect" with the network protocol byte (27), the player's XUID and name;
+# the send of a message to an address, which it ends with; and the host's handler of
+# "coopConnect", which refuses a protocol other than 27 ("coopReject COOP_WRONGPROTOCOL").
+T_CoopConnect_f       = "sub_82132A88"
+T_NET_SendMessage     = "sub_822EB3A0"   # unnamed: (address, msg), the msg's data and length sent as they are
+T_CoopConnectPacket   = "sub_823395C8"   # unnamed: (local client, address in r4 and r5, msg)
 T_Image_FlushMove          = "sub_823A52F8"
 T_CG_ViewFov               = "sub_8210FCD8"
 T_CG_CullZoom              = "sub_8210FF80"
@@ -471,6 +481,10 @@ T_D3D_InitPixelShader              = "sub_820D7268"
 T_D3D_PatchVertexFetches           = "sub_820D5220"
 T_Job_WaitPredicate                = "sub_823EFBA0"
 T_Com_Error                        = "sub_82281758"
+T_Com_Init                         = "sub_82281CB8"
+T_DB_StartStream                   = "sub_821B02E8"
+T_DB_AuthLoadInit                  = "sub_821AF3A8"
+T_DATA_DB_Load                     = 0x82673A80
 T_Com_Printf                       = "sub_8227EC30"
 T_Cbuf_AddText                     = "sub_82275470"
 T_Memcard_InitializeSystem         = "sub_8233CAF0"
@@ -508,6 +522,10 @@ T_D3D_InitPixelShader      = "sub_820B8B58"
 T_D3D_PatchVertexFetches   = "sub_820B6B10"
 T_Job_WaitPredicate        = "sub_823B7840"
 T_Com_Error                = "sub_822830E8"
+T_Com_Init                 = "sub_82283648"
+T_CoopConnect_f            = "sub_82132A88"
+T_NET_SendMessage          = "sub_822EB398"
+T_CoopConnectPacket        = "sub_823395C0"
 T_Com_Printf               = "sub_82280900"
 T_Cbuf_AddText             = "sub_8227CF18"
 T_DB_MissingAsset          = "sub_82172340"
