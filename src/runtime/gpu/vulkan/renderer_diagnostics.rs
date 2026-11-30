@@ -1286,6 +1286,9 @@ pub struct RendererReport {
     pub display_applied: u64,
     pub display_uploads: u64,
     pub display_refused: u64,
+    /// Of display_applied, those copied out of the front buffer and through the table in
+    /// one pass.
+    pub display_fused: u64,
 }
 
 // SAFETY: plain counts and 'static texts.
@@ -1333,6 +1336,9 @@ pub fn report() {
             r.display_applied,
             r.display_uploads
         );
+    }
+    if r.display_fused != 0 {
+        log_info!("display: %llu of them copied and through the table in one pass", r.display_fused);
     }
     if r.display_refused != 0 {
         log_info!(

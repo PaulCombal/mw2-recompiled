@@ -16,6 +16,7 @@
 
 use super::device::Vk;
 use super::recorder;
+use super::renderer_in_place::InPlace;
 use super::renderer_state::TargetKey;
 use super::spirv_builtin::{cover_vertex_shader, fetch_depth_shader};
 use super::tracked::{self, TrackedImage, Transition};
@@ -168,6 +169,9 @@ pub struct Target {
     /// What the image and the twin were last used for (tracked.rs).
     pub track: TrackedImage,
     pub single_track: TrackedImage,
+    /// Cleared whole to zero by the EDRAM clear, and nothing written since: what a pass
+    /// drawn in place (renderer_in_place.rs) clears its rectangle to.
+    pub zeroed: bool,
 }
 
 impl Default for Target {
@@ -196,6 +200,7 @@ impl Default for Target {
             depth_cleared_in: u64::MAX,
             track: TrackedImage::NEW,
             single_track: TrackedImage::NEW,
+            zeroed: false,
         }
     }
 }
@@ -233,6 +238,8 @@ pub enum DepthInto<'a> {
 pub trait Frame {
     /// Presented frames so far.
     fn frames(&self) -> u64;
+    /// The frame slot the open frame records into; begin_frame waited for its last frame.
+    fn frame_slot(&self) -> u32;
     fn draws_recorded(&self) -> u64;
     /// A frame's command buffer is open.
     fn recording(&self) -> bool;
@@ -260,6 +267,10 @@ pub trait Frame {
     fn set_current(&mut self, colour: vk::ImageView, depth: vk::ImageView, samples: u32, width: u32, height: u32);
     /// The pipeline, viewport and scissor are another draw's.
     fn reset_bound(&mut self);
+    /// Whether the pass open waits for where it goes (renderer_in_place.rs).
+    fn in_place_open(&self) -> bool;
+    /// The pass just begun waits for where it goes.
+    fn set_in_place_open(&mut self);
     fn arena_used(&self) -> u32;
     fn arena_slot_bytes(&self) -> u32;
     fn setup(&self) -> Setup;
@@ -578,6 +589,54 @@ pub struct Targets {
     pub settings: TargetSettings,
     /// The clears after a resolve, by what Xenia's rectangle came to.
     pub clears: ResolveClears,
+    /// The shadow passes drawn in place (renderer_in_place.rs).
+    pub in_place: InPlace,
+}
+
+/// Begins the rendering instance every pass of the title's draws is: the colour target
+/// `colour` and the depth and stencil of `depth` over `area`, the colour loaded and the
+/// depth loaded, or cleared to the EDRAM clear's zero with `clear_depth`. Its draws go
+/// `rows` further down (PLACED_ROWS, renderer_in_place.rs), set here at every pass's start
+/// so no other pass inherits them.
+///
+/// # Safety
+/// The recorder's, on its command buffer; the views live until a retire that waits for
+/// this call.
+pub unsafe fn begin_pass(
+    c: &recorder::Context,
+    area: vk::Rect2D,
+    colour: vk::ImageView,
+    depth: vk::ImageView,
+    clear_depth: bool,
+    rows: i32,
+) {
+    let colour_attachment = vk::RenderingAttachmentInfo {
+        image_view: colour,
+        image_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        load_op: vk::AttachmentLoadOp::LOAD,
+        store_op: vk::AttachmentStoreOp::STORE,
+        ..Default::default()
+    };
+    let depth_attachment = vk::RenderingAttachmentInfo {
+        image_view: depth,
+        image_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        load_op: if clear_depth { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD },
+        // Depth 0 and stencil 0: all of the union zero, none of it left unset.
+        clear_value: vk::ClearValue { color: vk::ClearColorValue { uint32: [0; 4] } },
+        ..colour_attachment
+    };
+    let info = vk::RenderingInfo {
+        render_area: area,
+        layer_count: 1,
+        color_attachment_count: 1,
+        p_color_attachments: &colour_attachment,
+        p_depth_attachment: &depth_attachment,
+        p_stencil_attachment: &depth_attachment,
+        ..Default::default()
+    };
+    // SAFETY: the caller's.
+    unsafe { c.vk.cmd_begin_rendering(c.into, &info) };
+    super::renderer_draw::PLACED_ROWS.store(rows, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl Targets {
@@ -591,6 +650,7 @@ impl Targets {
             pass: PassScaleCache { known: false, last_info: u32::MAX, last_samples: u32::MAX, last_scale: 1 },
             settings,
             clears: ResolveClears::default(),
+            in_place: InPlace::default(),
         }
     }
 
@@ -750,6 +810,10 @@ impl Targets {
                 return Some(id);
             }
             // The surface grew. Rare enough to rebuild rather than plan for.
+            if self.in_place.pending.as_ref().is_some_and(|pending| pending.target == id) {
+                self.in_place.as_queued();
+            }
+            self.forget_copy_back(id);
             f.retire_before_destroy();
             let mut old = *self.get(id);
             // SAFETY: the caller's; the GPU and the recorder are done with it.
@@ -845,8 +909,17 @@ impl Targets {
     /// another), each brought from its last use into the attachment's (tracked.rs): what a
     /// render pass's dependency in from the outside was, for these two alone. Both are
     /// drawn at the pass's scale: their keys carry it.
-    pub fn begin_rendering<F: Frame>(&mut self, f: &mut F, colour: u32, depth: u32, width: u32, height: u32) {
+    pub fn begin_rendering<F: Frame>(
+        &mut self,
+        f: &mut F,
+        colour: u32,
+        depth: u32,
+        width: u32,
+        height: u32,
+        gate: Option<u64>,
+    ) {
         f.end_pass();
+        self.settle_copy_back(f, depth);
         let into_colour = {
             let target = self.get_mut(colour);
             target.track.enter(tracked::COLOUR_DRAWN, true).map(|t| (target.image, vk::ImageAspectFlags::COLOR, t))
@@ -866,33 +939,24 @@ impl Targets {
             // views live until a retire_before_destroy that waits for this call.
             unsafe {
                 transitions_now(c, [into_colour, into_depth]);
+                // A pass waiting for where it goes (renderer_in_place.rs): placed, begun by
+                // what its copy decided.
+                if let Some(gate) = gate
+                    && let Some(placed) = recorder::gate_wait(gate)
+                {
+                    placed(c);
+                    return;
+                }
                 // LOAD, not CLEAR: a frame is many rendering instances -- one per change
                 // of target -- and only the title's own draws clear anything.
-                let colour_attachment = vk::RenderingAttachmentInfo {
-                    image_view: colour_view,
-                    image_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    load_op: vk::AttachmentLoadOp::LOAD,
-                    store_op: vk::AttachmentStoreOp::STORE,
-                    ..Default::default()
-                };
-                let depth_attachment = vk::RenderingAttachmentInfo {
-                    image_view: depth_view,
-                    image_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                    ..colour_attachment
-                };
-                let info = vk::RenderingInfo {
-                    render_area: vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: area },
-                    layer_count: 1,
-                    color_attachment_count: 1,
-                    p_color_attachments: &colour_attachment,
-                    p_depth_attachment: &depth_attachment,
-                    p_stencil_attachment: &depth_attachment,
-                    ..Default::default()
-                };
-                c.vk.cmd_begin_rendering(c.into, &info);
+                let area = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: area };
+                begin_pass(c, area, colour_view, depth_view, false, 0);
             }
         });
         f.set_current_scale(colour.scale);
+        if gate.is_some() {
+            f.set_in_place_open();
+        }
         f.open_guest_query();
         f.set_current(colour.view, depth.view, colour.samples.as_raw(), width, height);
     }
@@ -906,8 +970,14 @@ impl Targets {
     /// own, so the idiom is answered with clears of the images it names, and the rectangles
     /// are not drawn.
     pub fn clear_aliased_depth<F: Frame>(&mut self, f: &mut F, from_tile: u32) {
-        let mut ended = false;
         let draws = f.draws_recorded();
+        let frames = f.frames();
+        // The images in one barrier, then their clears: a barrier per image made the GPU
+        // drain once for each. The barrier keeps what each held although the clear is
+        // whole: from UNDEFINED the clears measured slower than with a barrier per image
+        // (docs/performance.md).
+        let mut cleared: Vec<(vk::Image, Option<Transition>)> = Vec::new();
+        let mut ids = Vec::new();
         for (key, &id) in &self.map {
             let target = self.slab[id as usize].as_deref_mut().expect("a live target's slot");
             if !target.depth || key.base_tile < from_tile {
@@ -918,30 +988,53 @@ impl Targets {
             if target.cleared_at_draw == draws {
                 continue;
             }
-            if !ended {
-                f.end_pass();
-                ended = true;
+            cleared.push((target.image, target.track.enter(tracked::COPIED_TO, true)));
+            target.cleared_at_draw = draws;
+            target.depth_cleared_in = frames;
+            target.zeroed = true;
+            ids.push(id);
+        }
+        for &id in &ids {
+            self.forget_copy_back(id);
+            if self.in_place.pending.as_ref().is_some_and(|pending| pending.target == id) {
+                self.in_place.as_queued();
             }
+        }
+        if cleared.is_empty() {
+            return;
+        }
+        f.end_pass();
+        recorder::command(move |c| {
             let aspect = DEPTH_ASPECTS;
-            record_use(target.image, aspect, &mut target.track, tracked::COPIED_TO, true);
+            let mut source = vk::PipelineStageFlags::empty();
+            let mut destination = vk::PipelineStageFlags::empty();
+            let barriers: Vec<vk::ImageMemoryBarrier> = cleared
+                .iter()
+                .filter_map(|(image, transition)| {
+                    let transition = transition.as_ref()?;
+                    source |= transition.source_stage;
+                    destination |= transition.destination_stage;
+                    Some(transition.image_barrier(*image, aspect))
+                })
+                .collect();
             // Zero: the level tests GEQUAL and RB_DEPTH_CLEAR is zero.
             let value = vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 };
-            let image = target.image;
-            recorder::command(move |c| {
-                // SAFETY: the recorder's command buffer; the image lives until a retire.
-                unsafe {
+            // SAFETY: the recorder's command buffer; the images live until a retire.
+            unsafe {
+                if !barriers.is_empty() {
+                    c.vk.util_barrier(c.into, source, destination, vk::DependencyFlags::empty(), &[], &[], &barriers);
+                }
+                for (image, _) in &cleared {
                     c.vk.cmd_clear_depth_stencil_image(
                         c.into,
-                        image,
+                        *image,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         &value,
                         &[range(aspect)],
-                    )
+                    );
                 }
-            });
-            target.cleared_at_draw = draws;
-            target.depth_cleared_in = f.frames();
-        }
+            }
+        });
     }
 
     /// The Xenos clears the EDRAM surface as part of the resolve that reads it (bits 8
@@ -954,7 +1047,7 @@ impl Targets {
     /// (a transfer clear, the same contents); a smaller one in a rendering instance of
     /// that area alone whose load clears it, which leaves the rest of the image as it was
     /// (Xenia: vkCmdClearAttachments with the rectangle, the same contents).
-    pub fn clear_after_resolve(&mut self, r: &RegisterFile, control: &CopyControl) {
+    pub fn clear_after_resolve<F: Frame>(&mut self, f: &mut F, r: &RegisterFile, control: &CopyControl) {
         if !control.clears_color() && !control.clears_depth() {
             return;
         }
@@ -1048,6 +1141,15 @@ impl Targets {
             let scale = self.pass_scale(r.get(RB_DEPTH_INFO), surface.msaa_samples());
             let key = self.depth_key(depth_info.base_tile(), format, surface.msaa_samples(), scale);
             if let Some(id) = self.find(&key) {
+                if self.in_place.pending.as_ref().is_some_and(|pending| pending.target == id) {
+                    self.in_place.as_queued();
+                }
+                match rectangle.within(self.get(id)) {
+                    Within::Whole => self.forget_copy_back(id),
+                    Within::Part(_) => self.settle_copy_back(f, id),
+                    Within::Nothing => {}
+                }
+                self.get_mut(id).zeroed = false;
                 // The stored value is 24-bit depth with stencil in the low byte.
                 let packed = r.get(RB_DEPTH_CLEAR);
                 let value = vk::ClearDepthStencilValue {
@@ -1135,6 +1237,7 @@ impl Targets {
         width: u32,
         height: u32,
     ) -> vk::Image {
+        self.settle_copy_back(f, id);
         let memory = self.settings.memory;
         let target = self.get_mut(id);
         if target.samples == vk::SampleCountFlags::TYPE_1 {

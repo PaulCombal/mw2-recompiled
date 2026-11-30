@@ -223,6 +223,8 @@ pub struct Core {
     pub ended: Vec<vk::CommandBuffer>,
     pub segment: u32,
     pub segment_draws: bool,
+    /// The pass open is one waiting for where it goes (renderer_in_place.rs).
+    pub in_place_open: bool,
     pub segments: u64,
     pub completions: u64,
     pub setup_commands: vk::CommandPool,
@@ -312,6 +314,7 @@ impl Core {
             ended: Vec::new(),
             segment: 0,
             segment_draws: false,
+            in_place_open: false,
             segments: 0,
             completions: 0,
             setup_commands: vk::CommandPool::null(),
@@ -564,6 +567,13 @@ impl Core {
         self.pass.close(self.draws);
         self.current_colour = vk::ImageView::null();
         self.current_depth = vk::ImageView::null();
+        if self.in_place_open {
+            // Placed, its draws were moved down (the next pass's start puts PLACED_ROWS
+            // back): the draws after it are not, and set their viewport and scissor again.
+            self.in_place_open = false;
+            self.bound.viewport_valid = false;
+            self.bound.scissor_valid = false;
+        }
     }
 
     /// `wait` when the CPU is about to read what the submission produced, or free what it
@@ -1088,6 +1098,10 @@ impl Frame for FrameView<'_> {
         self.core.frames
     }
     #[inline]
+    fn frame_slot(&self) -> u32 {
+        self.core.slot
+    }
+    #[inline]
     fn draws_recorded(&self) -> u64 {
         self.core.draws_recorded
     }
@@ -1129,6 +1143,15 @@ impl Frame for FrameView<'_> {
     }
     fn reset_bound(&mut self) {
         self.core.bound = Bound::default();
+    }
+    fn in_place_open(&self) -> bool {
+        self.core.in_place_open
+    }
+    fn set_in_place_open(&mut self) {
+        // Its draws are moved down: each sets its viewport and scissor again.
+        self.core.in_place_open = true;
+        self.core.bound.viewport_valid = false;
+        self.core.bound.scissor_valid = false;
     }
     fn arena_used(&self) -> u32 {
         self.core.arena.used()

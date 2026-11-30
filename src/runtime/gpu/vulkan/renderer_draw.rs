@@ -434,7 +434,7 @@ pub fn textures_for<T: Textures>(
 // ---- the draw itself (draw, DrawOp and make_gathered_draws) --------------------------------
 
 pub use path::DrawCall;
-pub use path::{gathered, make_gathered_draws};
+pub use path::{PLACED_ROWS, gathered, make_gathered_draws};
 
 // Unsafe by nature: the draw writes the frame arena through its mapping and guest memory is
 // read for its indices and vertices (the arena's contracts), and its Vulkan calls are
@@ -631,11 +631,17 @@ mod path {
                 if self.set & PIPELINE != 0 {
                     v.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
                 }
+                // A placed pass draws its rows that much further down.
+                let rows = PLACED_ROWS.load(std::sync::atomic::Ordering::Relaxed);
                 if self.set & VIEWPORT != 0 {
-                    v.cmd_set_viewport(command, 0, std::slice::from_ref(&self.viewport));
+                    let mut viewport = self.viewport;
+                    viewport.y += rows as f32;
+                    v.cmd_set_viewport(command, 0, std::slice::from_ref(&viewport));
                 }
                 if self.set & SCISSOR != 0 {
-                    v.cmd_set_scissor(command, 0, std::slice::from_ref(&self.scissor));
+                    let mut scissor = self.scissor;
+                    scissor.offset.y += rows;
+                    v.cmd_set_scissor(command, 0, std::slice::from_ref(&scissor));
                 }
                 if self.set & DEPTH_BIAS != 0 {
                     v.cmd_set_depth_bias(command, self.depth_bias[0], 0.0, self.depth_bias[1]);
@@ -706,6 +712,12 @@ mod path {
             run.count += 1;
         }
     }
+
+    /// The rows the draws of the pass open go down by: a placed pass's (renderer_in_place.rs)
+    /// are drawn at the copy's row of the texture. Set by begin_pass (renderer_targets.rs)
+    /// at the start of every pass the draws go into, on the thread that makes the
+    /// recorder's calls, so a pass never inherits another's.
+    pub static PLACED_ROWS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     /// The recorder's settle: makes the draws DrawOp held back, before any call that is
     /// not joining.
@@ -969,7 +981,29 @@ mod path {
             }
             let pass_width = colour_target.width.min(depth_target.width);
             let pass_height = colour_target.height.min(depth_target.height);
+            // A shadow map's pass drawn in place (renderer_in_place.rs): what this draw does
+            // to the one waiting, and whether the pass it opens waits too.
+            let touches_depth = depth_state.z_enable() || depth_state.z_write();
+            let writes_colour = r.get(RB_COLOR_MASK) != 0;
+            let stencil = depth_state.stencil_enable();
+            targets.in_place_draw(
+                &mut FrameView { vk, core: &mut *core },
+                depth_id,
+                colour_id,
+                touches_depth,
+                writes_colour,
+                stencil,
+                scissor,
+            );
             if colour_target.view != core.current_colour || depth_target.view != core.current_depth {
+                let gate = targets.in_place_gate(
+                    depth_id,
+                    colour_id,
+                    pass_scale != core.scale
+                        || crate::runtime::shadow_resolution::is_shadow_map_depth(r.get(RB_DEPTH_INFO), use_samples),
+                    touches_depth && !writes_colour && !stencil,
+                    scissor,
+                );
                 if cfg!(feature = "diagnostics")
                     && trace_passes() != 0
                     && diagnose_here(core.frames)
@@ -984,6 +1018,7 @@ mod path {
                     depth_id,
                     pass_width,
                     pass_height,
+                    gate,
                 );
             }
             if timing {
@@ -1208,6 +1243,9 @@ mod path {
                     core.diag.draw_texture_versions(&core.textures);
                 }
             }
+            if scaled_slots != [0, 0] {
+                targets.in_place.bound_copies += 1;
+            }
 
             let mut viewport = viewport_of(r, &scissor);
             scissor.extent.width = scissor.extent.width.min(core.current_width.wrapping_sub(scissor.offset.x as u32));
@@ -1373,7 +1411,11 @@ mod path {
             }
             // The depth target too, so a dump can tell a depth buffer some pass is testing
             // against from one no pass has ever bound.
-            targets.get_mut(depth_id).draws += 1;
+            {
+                let depth = targets.get_mut(depth_id);
+                depth.draws += 1;
+                depth.zeroed = false;
+            }
             core.draws_recorded += 1;
             core.segment_draws = true;
             if timing {

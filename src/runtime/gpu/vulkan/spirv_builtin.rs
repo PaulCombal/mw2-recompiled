@@ -19,6 +19,8 @@ const MODE_DEPTH_REPLACING: u32 = 12;
 const MODE_LOCAL_SIZE: u32 = 17;
 const OP_IMAGE_FETCH: u32 = 95;
 const IMAGE_OPERANDS_SAMPLE: u32 = 0x40;
+const IMAGE_OPERANDS_LOD: u32 = 0x2;
+const OP_IMAGE_QUERY_SIZE: u32 = 104;
 const IMAGE_FORMAT_RGBA8: u32 = 4;
 // The display table's workgroup: 8x8.
 pub const DISPLAY_GROUP: u32 = 8;
@@ -151,8 +153,22 @@ pub fn fetch_depth_shader() -> Vec<u32> {
 
 /// c = imageLoad(frame, id.xy); each channel indexes the table; store back.
 pub fn display_table_shader() -> Vec<u32> {
+    display_table_module(false)
+}
+
+/// c = texelFetch(source, id.xy, 0); each channel indexes the table; store into the frame
+/// (binding 0). The front buffer's copy and the presented image are the same size, so this
+/// is the swap's blit and the table in one pass.
+pub fn display_table_fused_shader() -> Vec<u32> {
+    display_table_module(true)
+}
+
+fn display_table_module(fused: bool) -> Vec<u32> {
     let mut m = Module::new();
     m.require_capability(1); // Shader
+    if fused {
+        m.require_capability(50); // ImageQuery
+    }
 
     let void_type = m.void();
     let f32_ = m.float();
@@ -172,6 +188,19 @@ pub fn display_table_shader() -> Vec<u32> {
         emit(&mut m.decorations, op::DECORATE, &[variable, decoration::DESCRIPTOR_SET, 0]);
         emit(&mut m.decorations, op::DECORATE, &[variable, decoration::BINDING, binding]);
     }
+
+    // Sampled type, 2D, not depth, not arrayed, single-sampled, sampled, no format: read
+    // with a texel fetch, no sampler.
+    let source = if fused {
+        let source_type = m.allocate();
+        emit(&mut m.declarations, op::TYPE_IMAGE, &[source_type, f32_, 1, 0, 0, 0, 1, 0]);
+        let source = m.global(storage::UNIFORM_CONSTANT, source_type);
+        emit(&mut m.decorations, op::DECORATE, &[source, decoration::DESCRIPTOR_SET, 0]);
+        emit(&mut m.decorations, op::DECORATE, &[source, decoration::BINDING, 2]);
+        Some((source, source_type))
+    } else {
+        None
+    };
 
     let global_id = m.allocate();
     let global_pointer = m.pointer(storage::INPUT, u3);
@@ -198,8 +227,33 @@ pub fn display_table_shader() -> Vec<u32> {
     let at = m.result(op::COMPOSITE_CONSTRUCT, i2, &[sx, sy]);
 
     let frame_image = m.result(op::LOAD, image_type, &[frame]);
+    // The fused pass reads a second image: invocations past the frame's edge (the
+    // dispatch is whole 8x8 groups) do nothing, rather than fetch outside the front
+    // buffer's copy. The table's own pass is left as it was.
+    let merge = if fused {
+        let bool_ = m.bool();
+        let b2 = m.vector(bool_, 2);
+        let size = m.result(OP_IMAGE_QUERY_SIZE, i2, &[frame_image]);
+        let inside = m.result(op::S_LESS_THAN, b2, &[at, size]);
+        let all = m.result(op::ALL, bool_, &[inside]);
+        let body = m.allocate();
+        let merge = m.allocate();
+        emit(&mut m.code, op::SELECTION_MERGE, &[merge, 0]);
+        emit(&mut m.code, op::BRANCH_CONDITIONAL, &[all, body, merge]);
+        emit(&mut m.code, op::LABEL, &[body]);
+        Some(merge)
+    } else {
+        None
+    };
     let table_image = m.result(op::LOAD, image_type, &[table]);
-    let colour = m.result(op::IMAGE_READ, f4, &[frame_image, at]);
+    let colour = match source {
+        Some((source, source_type)) => {
+            let source_image = m.result(op::LOAD, source_type, &[source]);
+            let lod = m.constant_s(0);
+            m.result(OP_IMAGE_FETCH, f4, &[source_image, at, IMAGE_OPERANDS_LOD, lod])
+        }
+        None => m.result(op::IMAGE_READ, f4, &[frame_image, at]),
+    };
 
     // Round rather than truncate: the value came from an eight-bit image, so it lands
     // exactly on an entry and floating point should not decide which.
@@ -220,6 +274,10 @@ pub fn display_table_shader() -> Vec<u32> {
 
     let out = m.result(op::COMPOSITE_CONSTRUCT, f4, &components);
     emit(&mut m.code, op::IMAGE_WRITE, &[frame_image, at, out]);
+    if let Some(merge) = merge {
+        emit(&mut m.code, op::BRANCH, &[merge]);
+        emit(&mut m.code, op::LABEL, &[merge]);
+    }
     emit(&mut m.code, op::RETURN, &[]);
     emit(&mut m.code, op::FUNCTION_END, &[]);
     m.finish()

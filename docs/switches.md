@@ -154,6 +154,8 @@ the title writes the height twice a frame and a read from outside sees both valu
 | `MW2_NO_CULL=1`, `MW2_NO_DEPTH_TEST=1` | | take culling or the depth test out of every pipeline |
 | `MW2_NO_SHADOW=1` | | no shadow of guest memory: every draw copies its vertex data into the arena |
 | `MW2_RECORD_THREAD=0` | | makes the Vulkan calls on the ring consumer instead of the recorder thread |
+| `MW2_IN_PLACE=0` | R | draws the sun's shadow cascades into EDRAM and copies them out, as the console does, instead of straight into the shadow map texture ([performance.md](performance.md)) |
+| `MW2_FUSED_PRESENT=0` | | blits the front buffer into the presented image and then runs the display colour table over it, in two passes, instead of one compute pass doing both ([rendering.md](rendering.md#resolves), [performance.md](performance.md)) |
 | `MW2_COPY_THREAD=1` | R | makes the vertex copies into the frame arena on a thread of their own instead of the ring consumer ([rendering.md](rendering.md#the-copy-thread)) |
 | `MW2_TIME_RENDER=1` | | where the ring consumer's time goes, and how long it waits on the GPU |
 | `MW2_TIME_PASSES=<seconds>` | | from that far into the run, the GPU's time a frame by rendering instance (by target size, samples and format), resolve and the work between them, from a timestamp at each; a table at exit |
@@ -170,6 +172,10 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 | `MW2_HASH_FRAMES=1` | reads every present image back and logs `renderer: frame <n> hash <fnv64>` |
 | `MW2_DETERMINISTIC=1` | none of the renderer's decisions taken by the clock: every submission waited for before it counts as done, no shader workers or optimised links, every doomed texture destroyed at once, no GPU timing |
 | `MW2_FORCE_INSTANCE_DEPTH_RESOLVE=1` | resolves a multisampled depth surface by a rendering instance where a draw would |
+| `MW2_IN_PLACE_ANY=1` | offers every single-sampled depth pass for drawing in place, not only the shadow maps the title's memory names, which a replay has none of |
+| `MW2_IN_PLACE_ROW0=1` | draws in place only the passes whose copy lands at the texture's row 0: with `RADV_DEBUG=nohiz`, bit-exact with `MW2_IN_PLACE=0` |
+| `MW2_FORCE_IN_PLACE_AS_QUEUED=1` | every pass waiting to be drawn in place drawn into EDRAM and copied, as when the rule refuses it |
+| `MW2_FORCE_IN_PLACE_COPY_BACK=1` | copies every pass drawn in place back into its EDRAM surface at once, the path MW2 never takes |
 | `MW2_NO_MULTI_DRAW=1` | one call a draw, without `VK_EXT_multi_draw` |
 | `MW2_FORCE_REFUSED_LIBRARIES=vertex\|pixel\|all` | treats the pipeline library of every vertex, pixel or every shader as refused by the driver, so that pipelines are built whole, a library's module made again for them |
 | `MW2_FAKE_FORMAT_UNSUPPORTED=<VkFormat>[:<hex>],...` | the listed formats (VkFormat numbers) lose every feature, or with `:<hex>` those VkFormatFeatureFlags bits (`37:1000`: R8G8B8A8 not filterable), to the renderer's checks and fallbacks (docs/textures.md, docs/rendering.md); not to the depth format's choice (`shaders/src/shader_build.rs`, hashed into the shader build's id) |

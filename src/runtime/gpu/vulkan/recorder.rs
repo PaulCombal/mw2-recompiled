@@ -341,6 +341,9 @@ fn wait_made(position: u64) {
     if made.load(Ordering::Acquire) >= position {
         return;
     }
+    // The recorder may be stopped at a pass's start waiting for where it goes: it goes
+    // where it was queued, and the recorder goes on.
+    gate_as_queued();
     wake();
     for _ in 0..SPINS {
         std::hint::spin_loop();
@@ -478,6 +481,107 @@ fn inline(p: &mut Producer, at: *mut u8, call: unsafe fn(*mut u8, &Context), joi
     unsafe { call(at, &context) };
 }
 
+// ---- A pass that waits at its start for where it goes ----
+//
+// A shadow map's pass is drawn straight into the texture its copy makes, at the copy's
+// place, when the copy that follows it says where that is (renderer_in_place.rs). The
+// consumer opens a gate as it queues the pass's start, and the recorder stops there until
+// the consumer decides it: placed, with the call that begins the pass where it goes, or as
+// queued. The recorder is never what the consumer waits for: a wait for the recorder, and
+// the end, decide every open gate as queued first.
+
+const GATE_OPEN: u8 = 1;
+const GATE_AS_QUEUED: u8 = 2;
+const GATE_PLACED: u8 = 3;
+
+/// What begins a placed pass, in place of its queued start.
+pub type Placed = Box<dyn FnOnce(&Context) + Send>;
+
+struct Gate {
+    id: u64,
+    state: u8,
+    placed: Option<Placed>,
+}
+
+// The gates the recorder has not reached yet, in the order their passes were queued.
+static GATES: Mutex<std::collections::VecDeque<Gate>> = Mutex::new(std::collections::VecDeque::new());
+static GATE_IDS: AtomicU64 = AtomicU64::new(0);
+// Gates queued and not decided: what wait_made looks at without the lock.
+static GATES_OPEN: AtomicU32 = AtomicU32::new(0);
+
+/// A gate for the pass whose start is queued next; None with no thread.
+pub fn gate_open() -> Option<u64> {
+    if !THREADED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = GATE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
+    lock(&GATES).push_back(Gate { id, state: GATE_OPEN, placed: None });
+    GATES_OPEN.fetch_add(1, Ordering::SeqCst);
+    Some(id)
+}
+
+/// Whether gate `id` is undecided.
+pub fn gate_is_open(id: u64) -> bool {
+    lock(&GATES).iter().any(|gate| gate.id == id && gate.state == GATE_OPEN)
+}
+
+fn release_recorder() {
+    SIGNALS.wakes.fetch_add(1, Ordering::SeqCst);
+    if let Some(recorder) = lock(&RECORDER).as_ref() {
+        recorder.unpark();
+    }
+}
+
+/// Every undecided pass goes where it was queued.
+pub fn gate_as_queued() {
+    if GATES_OPEN.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    for gate in lock(&GATES).iter_mut() {
+        if gate.state == GATE_OPEN {
+            gate.state = GATE_AS_QUEUED;
+            GATES_OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    release_recorder();
+}
+
+/// Every gate of `ids` placed, each with its call, or none when any was already decided.
+pub fn gate_place_all(ids: &[u64], begins: Vec<Placed>) -> bool {
+    {
+        let mut gates = lock(&GATES);
+        if !ids.iter().all(|id| gates.iter().any(|gate| gate.id == *id && gate.state == GATE_OPEN)) {
+            return false;
+        }
+        for (id, begin) in ids.iter().zip(begins) {
+            let gate = gates.iter_mut().find(|gate| gate.id == *id).expect("an open gate");
+            gate.state = GATE_PLACED;
+            gate.placed = Some(begin);
+            GATES_OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    release_recorder();
+    true
+}
+
+/// The recorder's, at gate `id`'s pass's start: until it is decided, then the call that
+/// begins it placed, or None to begin it as queued.
+pub fn gate_wait(id: u64) -> Option<Placed> {
+    loop {
+        {
+            let mut gates = lock(&GATES);
+            match gates.iter().position(|gate| gate.id == id) {
+                Some(at) if gates[at].state != GATE_OPEN => {
+                    return gates.remove(at).and_then(|gate| gate.placed);
+                }
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        thread::park();
+    }
+}
+
 /// `call` with the command buffer `into` last named, on the recorder thread, after every
 /// call queued before it. It owns what it uses: it runs later.
 #[inline]
@@ -573,10 +677,13 @@ pub unsafe fn stop() {
     if !unsafe { producer() }.threaded {
         return;
     }
+    gate_as_queued();
     host(|| OWN.stopping.store(true, Ordering::Relaxed));
     if let Some(handle) = lock(&JOIN).take() {
         let _ = handle.join();
     }
+    // Passes decided that the recorder never reached: no recorder will.
+    lock(&GATES).clear();
     #[cfg(feature = "diagnostics")]
     trace::recorder_stopped();
     *lock(&RECORDER) = None;

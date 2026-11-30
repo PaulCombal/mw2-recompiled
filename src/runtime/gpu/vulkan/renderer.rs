@@ -586,6 +586,15 @@ impl Renderer {
                 core.present_memory[i] = vk::DeviceMemory::null();
             }
             resolves.destroy_all(vk);
+            let p = &targets.in_place;
+            if p.placed + p.as_queued + p.copied_back != 0 {
+                crate::log::log_info!(
+                    "renderer: shadow passes drawn in place %llu, drawn as queued %llu, copied back %llu",
+                    p.placed,
+                    p.as_queued,
+                    p.copied_back
+                );
+            }
             let d = &mut core.diag;
             if d.read_back != vk::Buffer::null() {
                 vk.destroy_buffer(d.read_back);
@@ -644,7 +653,7 @@ impl Renderer {
 
             let mut skipped: Vec<(u64, &'static CStr)> = core.skipped.values().map(|&(why, n)| (n, why)).collect();
             skipped.sort_by_key(|&(n, why)| std::cmp::Reverse((n, why.as_ptr() as usize)));
-            let (applied, uploads, refused) = resolves.display.counts();
+            let (applied, uploads, refused, fused) = resolves.display.counts();
             let world_seconds = match (core.first_world_at, core.last_world_at) {
                 (Some(first), Some(last)) => last.wrapping_sub(first) as f64 / 1e9,
                 _ => 0.0,
@@ -691,6 +700,7 @@ impl Renderer {
                 display_applied: applied,
                 display_uploads: uploads,
                 display_refused: refused,
+                display_fused: fused,
             });
             core.arena.unmapped();
         }

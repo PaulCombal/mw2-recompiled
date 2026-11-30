@@ -9,9 +9,12 @@
 //
 // - The contents are kept unless the next use overwrites them all: then the barrier comes
 //   out of UNDEFINED, which lets the driver discard them.
-// - A use that only reads, in the layout the image is in, after uses that only read:
-//   no barrier. The reads are added to the last use, so whatever writes next waits for
-//   all of them.
+// - A use that only reads, in the layout the image is in, after uses that only read, at
+//   stages the last barrier already made the image visible to: no barrier. The reads are
+//   added to the last use, so whatever writes next waits for all of them. A read at a
+//   stage that barrier did not name (the front buffer, brought to SHADER_READ_ONLY for
+//   the draws' shaders, then fetched by a compute program) is a barrier from the reads so
+//   far to it, whose chain reaches back to the write; the reads are kept together.
 // - Anything else -- a change of layout, a write after anything, anything after a
 //   write -- is a barrier whose source is the last use's stages and accesses, as Xenia
 //   passes them (an image never used is TOP_OF_PIPE, as Xenia's SubmitBarriers makes an
@@ -72,6 +75,9 @@ pub struct TrackedImage {
     pub written_stage: vk::PipelineStageFlags,
     pub written_access: vk::AccessFlags,
     pub names_write: bool,
+    /// The stages the last barrier into this layout made the image visible to: a read at
+    /// another stage needs a barrier of its own.
+    pub visible: vk::PipelineStageFlags,
 }
 
 impl Default for TrackedImage {
@@ -104,6 +110,8 @@ impl TrackedImage {
             written_stage: vk::PipelineStageFlags::empty(),
             written_access: vk::AccessFlags::empty(),
             names_write: false,
+            // A use as these constants name it is one a barrier brought on.
+            visible: stage,
         }
     }
 
@@ -112,15 +120,30 @@ impl TrackedImage {
     #[inline]
     #[must_use]
     pub fn enter(&mut self, next: TrackedImage, keep: bool) -> Option<Transition> {
-        if keep
+        let reads_after_reads = keep
             && self.layout == next.layout
             && !self.access.intersects(WRITES)
             && !next.access.intersects(WRITES)
-            && self.layout != vk::ImageLayout::UNDEFINED
-        {
+            && self.layout != vk::ImageLayout::UNDEFINED;
+        if reads_after_reads && self.visible.contains(next.stage) {
             self.stage |= next.stage;
             self.access |= next.access;
             return None;
+        }
+        if reads_after_reads {
+            let source_stage = self.stage | self.written_stage;
+            let transition = Transition {
+                from: self.layout,
+                to: self.layout,
+                source_access: self.access | self.written_access,
+                destination_access: next.access,
+                source_stage: if source_stage.is_empty() { vk::PipelineStageFlags::TOP_OF_PIPE } else { source_stage },
+                destination_stage: next.stage,
+            };
+            self.stage |= next.stage;
+            self.access |= next.access;
+            self.visible |= next.stage;
+            return Some(transition);
         }
         let source_stage = self.stage | self.written_stage;
         let transition = Transition {
@@ -141,7 +164,7 @@ impl TrackedImage {
             (self.written_stage, self.written_access)
         };
         let names_write = self.names_write || next.access.intersects(ATTACHMENT_ACCESS);
-        *self = TrackedImage { written_stage, written_access, names_write, ..next };
+        *self = TrackedImage { written_stage, written_access, names_write, visible: next.stage, ..next };
         Some(transition)
     }
 
@@ -154,6 +177,7 @@ impl TrackedImage {
         self.access = vk::AccessFlags::empty();
         self.written_stage = vk::PipelineStageFlags::empty();
         self.written_access = vk::AccessFlags::empty();
+        self.visible = stage;
     }
 }
 
@@ -249,5 +273,8 @@ pub const DEPTH_RESOLVED_TO: TrackedImage = TrackedImage::new(
 pub const COMPUTED: TrackedImage = TrackedImage::new(L::GENERAL, S::COMPUTE_SHADER, a(A::SHADER_READ, A::SHADER_WRITE));
 /// Read by a compute program (the display table's table).
 pub const COMPUTE_READ: TrackedImage = TrackedImage::new(L::GENERAL, S::COMPUTE_SHADER, A::SHADER_READ);
+/// Sampled by a compute program (the front buffer, by the display table's fused pass).
+pub const SAMPLED_BY_COMPUTE: TrackedImage =
+    TrackedImage::new(L::SHADER_READ_ONLY_OPTIMAL, S::COMPUTE_SHADER, A::SHADER_READ);
 /// Handed to the presentation engine.
 pub const PRESENTED: TrackedImage = TrackedImage::new(L::PRESENT_SRC_KHR, S::BOTTOM_OF_PIPE, A::empty());

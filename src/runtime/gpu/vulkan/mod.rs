@@ -54,6 +54,7 @@ pub mod texture_parts;
 // (renderer_resolve.rs), the display's colour table (display_table.rs) and the renderer's
 // own shaders (spirv_builtin.rs, outside the shader-build hash).
 pub mod display_table;
+pub mod renderer_in_place;
 pub mod renderer_resolve;
 pub mod renderer_targets;
 pub mod spirv_builtin;

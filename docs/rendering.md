@@ -92,8 +92,12 @@ accesses that used it there (`TrackedImage`, `tracked.rs`; Xenia keeps the same
 on its render targets). Each use asks for the barrier from the last one, as
 Xenia's `TransitionRenderTarget` does:
 
-- none for a read after reads in the same layout (the reads are added to the
-  last use, so the next write waits for all of them);
+- none for a read after reads in the same layout at stages the last barrier
+  already made the image visible to (the reads are added to the last use, so the
+  next write waits for all of them). A read at another stage is a barrier from the
+  reads so far to it, whose chain reaches back to the write: the front buffer is
+  brought to `SHADER_READ_ONLY` for the draws' shaders, and the swap's compute pass
+  then fetches it;
 - otherwise one from the last use's stages and accesses (`TOP_OF_PIPE` for an
   image never used) to the next use's, including between two rendering
   instances over the same attachment, which have no dependency of their own
@@ -358,6 +362,14 @@ destination address, and a texture fetch of that address binds the image.
   The first fetch narrower than its copy is remembered
   (`State::fetchedWidth`), and the resolves after it make the image that
   wide. The console's sizes never differ.
+- **A shadow map's depth is drawn where it is resolved to.** The sun's
+  cascades are drawn straight into the destination image at the copy's place,
+  not into EDRAM and copied (`renderer_in_place.rs`). The copy's registers
+  arrive after the draws, so the pass's start waits on the recorder thread
+  until the copy decides it; a pass the rule refuses is drawn into EDRAM and
+  copied as before. The second cascade is drawn below the first, so its edges
+  round differently from the console's by a subpixel
+  ([performance.md](performance.md#recording-and-the-gpu)).
 - **A resolve that lands inside a surface started this frame** goes into that
   surface's image at the matching row, without discarding it. The sun shadow
   map is one 1024x2048 surface filled by two resolves.
@@ -369,8 +381,13 @@ destination address, and a texture fetch of that address binds the image.
   depth alone.
 - **The frame** is the front buffer the swap packet names (`PM4_XE_SWAP`, which
   `VdSwap` writes): a resolve destination like any other. At the swap its
-  newest copy is blitted into one of four present images, run through the
-  display colour table, and submitted. A resolve is never shown for having the
+  newest copy goes into one of four present images through the display colour
+  table, and is submitted. Where the copy is texel for texel (an 8-bit front
+  buffer the present image's size, which every setting gives), one compute pass
+  fetches the front buffer and writes the table's result
+  (`display_table.rs`'s `apply_from`). It does so in place of a blit and a pass of
+  the table over the present image, and gives the same bytes. Otherwise the copy
+  is blitted and the table applied after it, as with `MW2_FUSED_PRESENT=0` in a diagnostics build. A resolve is never shown for having the
   display's size: the title also keeps the screen in a 1280x720 texture, before
   the interface is drawn, for the next frame's blur.
 
@@ -391,7 +408,12 @@ refusal there is the renderer's own; the report counts both, and apart those pas
 the height that start short of the right edge, the ones Xenia's x clamp would not
 already have emptied. The display colour table
 keeps a descriptor set for each of at most 8 presented images (the renderer
-presents from 4); a frame of any other goes out without the table, counted.
+presents from 4); a frame of any other goes out without the table, counted. The
+fused pass has one set per frame slot, written at the slot's swap after
+`begin_frame` waited for the slot's last frame. Whether it can run is decided
+before the front buffer is put in its use, so a refusal costs no barrier.
+Invocations past the frame's edge (the dispatch is whole 8x8 groups) neither fetch
+nor write.
 
 ## Gamma
 
@@ -407,8 +429,9 @@ presents from 4); a frame of any other goes out without the table, counted.
   `DC_LUT_RW_INDEX` 0, which auto-increments, with channels selected by
   `DC_LUT_WRITE_EN_MASK`. Each entry is 10 bits per channel, blue lowest. Only
   a whole sweep is a curve, so the table is published under a lock at entry 255,
-  and frames are shown untouched until then. `display_table.rs` applies it as
-  a compute pass on the present image.
+  and frames are shown untouched until then. `display_table.rs` applies it in
+  a compute pass, which also copies the front buffer where it can
+  ([Resolves](#resolves)).
 
 ## Resolution scale
 

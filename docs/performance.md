@@ -124,6 +124,9 @@ move a GPU-bound player.
 | Every shader compiled before play ([rendering.md](rendering.md#every-shader-compiled-before-play)) | A pipeline compiled on a cold cache takes tens of milliseconds, and a level has thousands of them | — |
 | Record-word loads at the nearest common dominator of their uses | Loading every word in the entry block spills scalar registers (1,089 pixel shaders); other drivers lack RADV's sinking pass | Dispatcher pixel shaders: −6% instructions, −17 to −20% scalar loads. Shader build −4 to −6% CPU. Frame GPU time under 1% (S.S.D.D. 720p −1.0%) |
 | Resolves straight into the target image; depth copies of the depth aspect only | A multisampled resolve went through a twin image and a copy. The stencil copy is never sampled | 1080p MSAA, S.S.D.D.: 54.9 → 60.4 fps, GPU 17.7 → 16.1 ms a frame. 720p 129.9 → 139.4 fps |
+| The EDRAM depth clear's images in one barrier (`clear_aliased_depth`) | MW2 clears EDRAM before each sun-shadow cascade, which is four whole depth images here; a barrier before each clear made the GPU drain four times | S.S.D.D. 1080p: the clears 0.38 → 0.26 ms a frame, GPU 13.85 → 13.66 ms |
+| The sun's shadow cascades drawn straight into the shadow map texture (`renderer_in_place.rs`, `MW2_IN_PLACE=0` turns it off) | The title draws each cascade into EDRAM and copies it into its rows of the texture; where it goes is known only at the copy, so the pass's start waits behind a gate on the recorder until then. Not bit-exact, at shadow edges alone: the second cascade is drawn 2048 rows further down, where float window coordinates round differently and an edge texel can flip, and AMD keeps the drawn texture's depth compressed, which samples round differently (34 of 300 replayed frames differ by 2–30 pixels, at most 16/255; only the first cascade, with `RADV_DEBUG=nohiz`, is exact) | S.S.D.D. 1080p, 3 runs each: GPU 13.58–13.97 → 12.24–12.32 ms a frame, 64.8–66.3 → 72.2–72.3 fps. All but about one cascade a run placed (sent as queued by a wait for the recorder) |
+| The front buffer's copy into the presented image and the display colour table as one compute pass (`display_table.rs`'s `apply_from`; `MW2_FUSED_PRESENT=0` turns it off in a diagnostics build) | A PC renderer presents its back buffer and the display's ramp does the gamma. Here a swap blitted the front buffer into the presented image, then ran a pass of the table over it, both at full resolution. The copy is texel for texel, so one pass does both, and the frames are the same bytes | S.S.D.D. 1080p, 3 runs each: the blit and the table 0.74 → 0.40–0.43 ms a frame, GPU 12.45–12.62 → 12.24–12.35 ms |
 | A streamed texture read again only in the parts written (`refresh_in_parts`) | One 2 MB streamed texture in Team Player is rewritten ~23 KB at a time, and each fill cost a full untile, sign and stage. About 1% of its pages change between reads: a re-read reads about 3 of its 256 parts | Team Player standing: textures 9–10% → 2% of the consumer. Flight 10.7–11.1 → 9.2–10.2 ms a frame |
 
 ### The launcher and the build
@@ -162,6 +165,8 @@ move a GPU-bound player.
 | Huge pages for guest memory | TLB misses cost about 2–4% of the consumer's cycles | The write watch protects 4 KB pages |
 | Consumer split in two threads (parse, then prepare) | Four players pinned: +3.5% fps (65.6 → 67.8) for 0.45 more of a core | The prepare thread stays at 100% |
 | Multi-threaded recording; HLE of D3D9 | Recorder 72–86% while the consumer was at 100%. The D3D library and the parse are ~0.4 core, none of it on the limiting thread | Their ceiling is below what they would cost to build |
+| The PC game's renderer in place of the translation | The PC executables (Steam's, and iw4x's) are x86-64 and drive Direct3D 9 from the same engine backend as the 360's (the draw lists walked, state set through a device pointer), over 64-bit little-endian structures. Standing at Team Player at the cap, the guest's D3D9 library is 5.1 of 86 sample points; the engine functions that call it, and their callers, 5.3 more; the consumer and the recorder 31.6. The guest records draws on two threads at once and a third chains them in order (INDIRECT_BUFFER), so a renderer at the D3D9 entry points needs an ordered stream of its own: the ring is one | It is a port of the backend, hundreds of functions on each side, not a drop-in. What it would replace is the consumer's work minus what a native backend does in its place, and it shows only above the 60 fps cap or in split screen. At the GPU, the PC has a counterpart for every pass but presenting the frame (below) |
+| The PC game's shaders and techniques | Nearly every 360 technique set has a PC one of the same name (the PC's add `hsm` variants), and the code constants are the same enum. But a 360 pass carries 15 vertex shader variants, one per vertex layout, to the PC's one; a set has 33 techniques to the PC's 48; normals and tangents are packed differently ([maps.md](maps.md)) | Steam's fastfiles are a 64-bit layout and its shaders SM3 bytecode: a reader, a translator and converted vertices, for players who own the PC game, and no speed, since the 360's are translated once at load |
 | Wait handoff in the kernel objects (the signaller wakes one waiter) | Uncapped 48 fps instead of 64 | A lock convoy: an auto-reset event handed to a sleeping thread leaves the consumer waiting on the game |
 | Waiters woken after the dispatcher lock is let go | fps unchanged; CPU −2.7%, inside noise | No gain |
 | Index buffers reused under the watch | 53% of index bytes reused, but consumer cycles a draw +8% (69.7 vs 71.5 fps) | The map lookups cost more than the swap |
@@ -174,6 +179,7 @@ move a GPU-bound player.
 | Cached texture handle | −1.3% instructions, nothing measurable | The handle is 0.7% of the consumer |
 | Depth sampled in place instead of resolved | At most −0.26 ms GPU at 1080p, and the sampled usage costs 0.1–0.2 ms back | Both sun-shadow cascades share one EDRAM rectangle resolved to different rows; MSAA needs a multisample image kind and ~160 MB |
 | Stencil resolved with depth | +0.2–0.3 ms a frame at 1080p | The stencil is attached again unresolved where the driver allows |
+| The EDRAM depth clear's images in one barrier without keeping their contents (from `UNDEFINED`) | The clears 0.38 → 0.65 ms a frame at 1080p | Slower than a barrier each |
 | Prefetching the command stream 256 bytes ahead | No gain | Decoder loads hit L1 96% of the time |
 | Vertex copies reused until the title next sees progress | 1.1 MB of 10.7 MB copied a frame, about 1% of the consumer | Most repeats cross a fence or an interrupt |
 | Vertex copies reused while the OS reports their pages unwritten (userfaultfd write protection with `PAGEMAP_SCAN`; `GetWriteWatch` on Windows) | Catches 4.7 of the 5.0 MB of repeated windows a frame, exactly. But each check is two ioctls (both physical windows) of 1.6 µs: 4.8 ms a frame against ~0.35 ms of copying saved | The query costs more than the copy |
@@ -252,3 +258,18 @@ which counts these copies by kind and why.
 
 `MW2_TIME_PASSES` prints this table. The shadow copy is bandwidth (32 MB a frame):
 only sampling the target in place would remove it.
+
+**What the console's path costs the GPU over a PC renderer**, S.S.D.D. at 1080p, about
+12.6 ms a frame, after the shadow cascades went in place. The PC game has a step for
+every pass but presenting the frame, about 1.1 ms:
+- the frame's copy out of its target into the front buffer (the 1x colour resolve),
+  0.37 ms;
+- the front buffer's blit into the presented image, 0.34 ms;
+- the display colour table, 0.40 ms.
+
+The last two are one pass now (0.40–0.43 ms). The first is the one left. The pass could
+read the frame's target directly instead of the front buffer, but draws may sample the
+front buffer, and the target may be drawn into between the copy and the swap. The PC
+also has the multisampled colour resolve (StretchRect into its resolved scene) and the
+post-sun copy, and it builds its float depth with a draw pass where the 360 copies.
+Those are not costs of the console's path.

@@ -21,7 +21,8 @@ use super::recorder;
 use super::renderer_draw::scissor_of;
 use super::renderer_state::{FRAME_SLOTS, ResolveRecords, Resolved, TargetKey};
 use super::renderer_targets::{
-    DEPTH_ASPECTS, DepthInto, Frame, Targets, colour_format_for, record_use, resolve_colour_into, scaled3,
+    DEPTH_ASPECTS, DepthInto, Frame, Targets, begin_pass, colour_format_for, record_use, resolve_colour_into,
+    scaled3, transitions_now,
 };
 use super::texture_formats::srgb_format_for;
 use super::tracked::{self, TrackedImage};
@@ -145,6 +146,9 @@ impl Resolves {
         if control.copies_depth() {
             // SAFETY: the caller's.
             unsafe { self.resolve_depth(vk, targets, f, r, &control, rect, destination, &surface) };
+            // A pass still waiting, its copy refused or not made (renderer_in_place.rs):
+            // where it was queued, so the recorder is not left stopped at it.
+            targets.in_place.as_queued();
             return;
         }
 
@@ -175,6 +179,8 @@ impl Resolves {
 
         f.end_pass();
         f.pass_times_between();
+        // Between a pass waiting for where it goes and its copy (renderer_in_place.rs).
+        targets.in_place.as_queued();
 
         // The image is the destination surface RB_COPY_DEST_PITCH describes, not the
         // rectangle, and the rectangle lands at its own offset in it -- as the depth
@@ -208,6 +214,7 @@ impl Resolves {
         let frames = f.frames();
         let resolve_images_made = &mut self.resolve_images_made;
         let into = resolve_copy_for(&mut self.records, destination, frames);
+        targets.settle_copy_backs_from(f, into.image);
         let first_this_frame = into.written_frame != frames;
         if destination == 0
             || width == 0
@@ -294,7 +301,7 @@ impl Resolves {
             height.wrapping_mul(source_scale),
             source_samples.as_raw()
         ));
-        targets.clear_after_resolve(r, &control);
+        targets.clear_after_resolve(f, r, &control);
         f.pass_times_mark(format_args!("clears after a resolve"));
         if !submit_if_filling(f) {
             f.skip(c"frame submission failed");
@@ -330,6 +337,9 @@ impl Resolves {
         self.resolves += 1;
         f.end_pass();
         f.pass_times_between();
+        if targets.in_place.pending.as_ref().is_some_and(|pending| pending.target != from) {
+            targets.in_place.as_queued();
+        }
 
         let (from_width, from_height, from_scale, from_format, from_samples) = {
             let t = targets.get(from);
@@ -396,6 +406,11 @@ impl Resolves {
 
         let resolve_images_made = &mut self.resolve_images_made;
         let into = resolve_copy_for(&mut self.records, surface_base, frames);
+        // A surface's depth waiting in this copy to be copied back is copied back here, in
+        // the stream, after a placed pass's start, which the copy back's barriers do not
+        // allow for: with one, the pass is drawn as queued.
+        let copy_back_waiting = targets.in_place.copy_backs.iter().any(|back| back.image == into.image);
+        targets.settle_copy_backs_from(f, into.image);
         // Sized for the whole surface, so the lower half has somewhere to go.
         let image_width = dest_x.wrapping_add(width).max(dest_pitch.pitch().min(4096));
         let image_height = dest_y.wrapping_add(height).max(dest_pitch.height().min(4096));
@@ -407,6 +422,23 @@ impl Resolves {
         let direct = from_samples != vk::SampleCountFlags::TYPE_1
             && row == 0
             && (first_this_frame || into.attachment_view != vk::ImageView::null());
+        // A copy of a surface whose passes may be drawn in place is an attachment from its
+        // making: made again for that, it would lose what earlier copies left outside the
+        // rectangles copied since, which the title's texture still holds.
+        let offered = from_samples == vk::SampleCountFlags::TYPE_1
+            && super::renderer_in_place::offered(crate::runtime::shadow_resolution::is_shadow_map_depth(
+                r.get(RB_DEPTH_INFO),
+                surface.msaa_samples(),
+            ));
+        // The pass before drawn in place, if it may be (renderer_in_place.rs).
+        let in_place = from_samples == vk::SampleCountFlags::TYPE_1
+            && !copy_back_waiting
+            && (first_this_frame || into.attachment_view != vk::ImageView::null())
+            && targets
+                .in_place
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.target == from && recorder::gate_is_open(pending.gate));
         if destination == 0
             || width == 0
             || height == 0
@@ -425,7 +457,7 @@ impl Resolves {
                     from_format,
                     true,
                     first_this_frame,
-                    direct,
+                    direct || in_place || offered,
                 )
             }
         {
@@ -442,7 +474,31 @@ impl Resolves {
         // in rather than out of UNDEFINED, which may discard.
         let (into_image, into_attachment) = (into.image, into.attachment_view);
 
-        if direct {
+        let placed = in_place
+            && place(
+                targets,
+                into,
+                from,
+                (x, y, width, height),
+                row,
+                from_scale,
+                from_format,
+            );
+        if !placed {
+            // Whatever waited goes where it was queued, and is copied below.
+            targets.in_place.as_queued();
+        }
+        if placed {
+            f.pass_times_mark(format_args!(
+                "depth drawn in place {}x{}",
+                width.wrapping_mul(from_scale),
+                height.wrapping_mul(from_scale)
+            ));
+            #[cfg(feature = "diagnostics")]
+            if crate::env::flag(c"MW2_FORCE_IN_PLACE_COPY_BACK") {
+                targets.settle_copy_back(f, from);
+            }
+        } else if direct {
             // SAFETY: the caller's; the copy's attachment view is of both aspects.
             unsafe {
                 targets.resolve_depth_into(
@@ -511,7 +567,7 @@ impl Resolves {
             from_samples.as_raw()
         ));
         self.depth_resolves += 1;
-        targets.clear_after_resolve(r, control);
+        targets.clear_after_resolve(f, r, control);
         f.pass_times_mark(format_args!("clears after a resolve"));
         if !submit_if_filling(f) {
             f.skip(c"frame submission failed");
@@ -519,9 +575,12 @@ impl Resolves {
     }
 
     /// The frame the title swaps to: the front buffer the swap packet names, which a
-    /// resolve filled like any other destination, blitted (LINEAR) into the present image
-    /// once the window has taken what it last held, run through the display's colour
-    /// table, left in TRANSFER_SRC for the window, and the frame finished.
+    /// resolve filled like any other destination, copied into the present image once the
+    /// window has taken what it last held and run through the display's colour table --
+    /// in one compute pass where the copy is texel for texel (display_table.rs's
+    /// apply_from), else blitted (LINEAR) and then put through the table -- left in
+    /// TRANSFER_SRC for the window, and the frame finished. The front buffer ends in its
+    /// sampled use either way.
     ///
     /// # Safety
     /// `vk` is the renderer's live device and the recorder's, of the physical device new
@@ -552,6 +611,52 @@ impl Resolves {
         // to the window thread, keeps the next frame from overwriting it.
         let present = f.present();
         wait_until_taken(present.serial);
+
+        // The PC's renderer hands its back buffer to the display, whose hardware ramp does
+        // the gamma; here the front buffer is copied into the presented image and then put
+        // through the title's table in a pass of its own. When the copy is texel for texel
+        // -- the same size, an 8-bit image -- the two are one compute pass (display_table.rs's
+        // apply_from); in a diagnostics build MW2_FUSED_PRESENT=0 keeps them apart.
+        if frame.format == vk::Format::R8G8B8A8_UNORM
+            && frame.view != vk::ImageView::null()
+            && frame.width.wrapping_mul(frame.scale) == present.width
+            && frame.height.wrapping_mul(frame.scale) == present.height
+        {
+            let (slot, frames) = (f.frame_slot(), f.frames());
+            // SAFETY: the caller's.
+            if let Some(plan) = unsafe { self.display.fused_ready(vk, self.physical, slot, frames, present.image) } {
+                record_use(
+                    frame.image,
+                    vk::ImageAspectFlags::COLOR,
+                    copy_track(&mut self.records, front, newest),
+                    tracked::SAMPLED_BY_COMPUTE,
+                    true,
+                );
+                // SAFETY: the caller's; the front buffer's copy and its view live until a
+                // retire.
+                unsafe {
+                    self.display.apply_from(
+                        vk,
+                        plan,
+                        frame.view,
+                        present.image,
+                        present.width,
+                        present.height,
+                        f.present_track(),
+                    )
+                };
+                record_use(
+                    frame.image,
+                    vk::ImageAspectFlags::COLOR,
+                    copy_track(&mut self.records, front, newest),
+                    tracked::SAMPLED,
+                    true,
+                );
+                record_use(present.image, vk::ImageAspectFlags::COLOR, f.present_track(), tracked::COPIED_FROM, true);
+                f.finish_frame(present.image, targets, &mut self.records);
+                return;
+            }
+        }
 
         record_use(
             frame.image,
@@ -637,7 +742,7 @@ fn clear_without_copy<F: Frame>(targets: &mut Targets, f: &mut F, r: &RegisterFi
         return;
     }
     f.end_pass();
-    targets.clear_after_resolve(r, control);
+    targets.clear_after_resolve(f, r, control);
 }
 
 fn submit_if_filling<F: Frame>(f: &mut F) -> bool {
@@ -652,6 +757,92 @@ fn colour_layers() -> vk::ImageSubresourceLayers {
         base_array_layer: 0,
         layer_count: 1,
     }
+}
+
+/// The passes waiting for this copy placed, if the rule allows (renderer_in_place.rs):
+/// `rect` is the copied rectangle in the surface, in the title's pixels, and `row` the
+/// copy's row the surface starts at; the rectangle lands at its own place below it. False,
+/// and nothing changed, if not; the waiting passes are then still waiting.
+#[allow(clippy::too_many_arguments)]
+fn place(
+    targets: &mut Targets,
+    into: &mut Resolved,
+    from: u32,
+    rect: (u32, u32, u32, u32),
+    row: u32,
+    scale: u32,
+    format: vk::Format,
+) -> bool {
+    let (x, y, width, height) = rect;
+    let (dest_x, dest_y) = (x, row.wrapping_add(y));
+    let Some(pending) = targets.in_place.pending.as_ref() else { return false };
+    #[cfg(feature = "diagnostics")]
+    if crate::env::flag(c"MW2_FORCE_IN_PLACE_AS_QUEUED") {
+        return false;
+    }
+    #[cfg(feature = "diagnostics")]
+    if row != 0 && crate::env::flag(c"MW2_IN_PLACE_ROW0") {
+        return false;
+    }
+    let colour = targets.get(pending.colour);
+    let (colour_view, colour_width, colour_height) =
+        (colour.view, colour.width.wrapping_mul(colour.scale), colour.height.wrapping_mul(colour.scale));
+    let inside = |low: i32, high: i32, start: u32, size: u32| {
+        i64::from(low) >= i64::from(start) && i64::from(high) <= i64::from(start) + i64::from(size)
+    };
+    if !recorder::gate_is_open(pending.gate)
+        || pending.bound_copies != targets.in_place.bound_copies
+        || into.attachment_view == vk::ImageView::null()
+        || into.format != format
+        || into.scale != scale
+        || width == 0
+        || height == 0
+        || !inside(pending.x0, pending.x1, x, width)
+        || !inside(pending.y0, pending.y1, y, height)
+        || (dest_x + width) * scale > colour_width
+        || (dest_y + height) * scale > colour_height
+    {
+        return false;
+    }
+    let gates: Vec<u64> = std::iter::once(pending.gate).chain(pending.more.iter().copied()).collect();
+    let mut track = into.track;
+    let (image, view) = (into.image, into.attachment_view);
+    let area = vk::Rect2D {
+        offset: vk::Offset2D { x: (dest_x * scale) as i32, y: (dest_y * scale) as i32 },
+        extent: vk::Extent2D { width: width * scale, height: height * scale },
+    };
+    let rows = (row * scale) as i32;
+    let mut begins: Vec<recorder::Placed> = Vec::with_capacity(gates.len());
+    for first in std::iter::once(true).chain(std::iter::repeat_n(false, gates.len() - 1)) {
+        // The first pass clears its area to what the surface held there, the EDRAM clear's
+        // zero; each after it keeps what those before drew.
+        let into_attachment = track.enter(tracked::DEPTH_DRAWN, true);
+        begins.push(Box::new(move |c: &recorder::Context| {
+            // SAFETY: the recorder's command buffer; the copy and the colour target live
+            // until a retire, which waits for this call.
+            unsafe {
+                transitions_now(c, [into_attachment.map(|t| (image, DEPTH_ASPECTS, t)), None]);
+                begin_pass(c, area, colour_view, view, first, rows);
+            }
+        }));
+    }
+    if !recorder::gate_place_all(&gates, begins) {
+        return false;
+    }
+    targets.in_place.pending = None;
+    targets.in_place.placed += 1;
+    into.track = track;
+    // Sampled from here on, after the pass.
+    record_use(image, DEPTH_ASPECTS, &mut into.track, tracked::SAMPLED, true);
+    targets.get_mut(from).zeroed = false;
+    targets.in_place.copy_backs.push(super::renderer_in_place::CopyBack {
+        target: from,
+        image,
+        from: vk::Offset3D { x: area.offset.x, y: area.offset.y, z: 0 },
+        to: vk::Offset3D { x: (x * scale) as i32, y: (y * scale) as i32, z: 0 },
+        extent: vk::Extent3D { width: area.extent.width, height: area.extent.height, depth: 1 },
+    });
+    true
 }
 
 /// The copy this frame's resolves write and this frame's draws read: the first resolve
