@@ -37,6 +37,7 @@ const LAUNCH_DATA_VARIABLE: &CStr = c"MW2_LAUNCH_DATA";
 
 static PLAYER_START: AtomicBool = AtomicBool::new(false);
 static NEXT_TITLE: Mutex<Option<CString>> = Mutex::new(None);
+static PARTING_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn c_text(text: impl Into<Vec<u8>>) -> CString {
     CString::new(text).unwrap_or_default()
@@ -203,6 +204,19 @@ pub fn compile_shaders(device: &CStr, why: &CStr) -> bool {
          as it meets them, which stutters."
     ));
     false
+}
+
+/// An error for the player that the end of the run shows, once the window is gone.
+#[cfg_attr(not(all(T_Sys_Error, T_DATA_LaunchData)), allow(dead_code))]
+pub fn set_parting_error(text: String) {
+    *PARTING_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text);
+}
+
+pub fn show_parting_error() {
+    let text = PARTING_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+    if let Some(text) = text {
+        show_error(&text);
+    }
 }
 
 /// What the title asked to be started in its place, by the executable's name on the

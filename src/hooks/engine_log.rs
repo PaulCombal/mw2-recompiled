@@ -29,10 +29,14 @@ fn guest_bytes(memory: Memory, address: u32, out: &mut Vec<u8>) {
 // PowerPC passes the first eight integer arguments in r3..r10, so a format with up to six
 // varargs needs no guest stack walking.
 fn format(ctx: &PPCContext, memory: Memory, address: u32) -> CString {
+    format_with(memory, address, &[ctx.r5, ctx.r6, ctx.r7, ctx.r8, ctx.r9, ctx.r10].map(|register| register.as_u64()))
+}
+
+/// A printf-style format in guest memory with its varargs, the registers after it.
+pub(super) fn format_with(memory: Memory, address: u32, arguments: &[u64]) -> CString {
     if address == 0 {
         return c"(null format)".to_owned();
     }
-    let arguments = [ctx.r5, ctx.r6, ctx.r7, ctx.r8, ctx.r9, ctx.r10].map(|register| register.as_u64());
     let mut used = 0;
     let mut out = Vec::new();
     let mut at = address;

@@ -899,6 +899,11 @@ impl App {
         }
     }
 
+    // The game can be started: installed, files in another language beside it or not.
+    fn playable(&self) -> bool {
+        matches!(self.state, State::Installed | State::Mixed)
+    }
+
     fn act(&mut self, action: Action) {
         // While a job runs, it is all there is to do.
         if self.job.is_some() && action != Action::Cancel && action != Action::Quit {
@@ -1443,7 +1448,7 @@ impl App {
                    system's description filled in. You describe what happened, drag the file in, and submit. \
                    That needs a GitHub account.\n\n\
                    The report is public. Your name, network addresses and folder names are taken out of it.";
-        let installed = self.state == State::Installed;
+        let installed = self.playable();
         let mut campaign = Entry::new(Action::ReportCampaign, "CAMPAIGN", "REPORT A BUG IN THE CAMPAIGN", how);
         campaign.shown.enabled = installed && is_file(CAMPAIGN);
         let mut multiplayer =
@@ -2668,7 +2673,7 @@ impl App {
         if self.mods_screen {
             return self.mods_entries();
         }
-        let installed = self.state == State::Installed;
+        let installed = self.playable();
         let (campaign, multiplayer) = (is_file(CAMPAIGN), is_file(MULTIPLAYER));
         let play_text = |present: bool, program: &str, what: &str| -> Vec<u8> {
             if !installed {
@@ -2720,6 +2725,27 @@ impl App {
                         .to_vec(),
                 );
             }
+            if self.state == State::Mixed {
+                let odd = setup::odd_fastfiles_found();
+                let named = match odd.len() {
+                    0..=4 => odd.join(", "),
+                    more => format!("{} and {} more", odd[..3].join(", "), more - 3),
+                };
+                return add(
+                    entries,
+                    Action::Install,
+                    "REINSTALL",
+                    true,
+                    "INSTALL",
+                    format!(
+                        "The game folder has files in another language than the game's, which it stops on when \
+                         it loads them: {named}.\n\nChoose the image of your disc (.iso), or drop it on this \
+                         window: its files replace them. A file your disc does not have, such as a custom map, \
+                         stays; remove it from the game folder."
+                    )
+                    .into_bytes(),
+                );
+            }
             add(
                 entries,
                 Action::Install,
@@ -2734,7 +2760,7 @@ impl App {
                 ),
             )
         };
-        let reinstall = installed && !self.needs_update_file;
+        let reinstall = installed && !self.needs_update_file && self.state != State::Mixed;
         if !reinstall {
             let at = install(&mut entries);
             entries[at].shown.rule_above = true;
@@ -2929,7 +2955,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
         sound::load();
         app.updated = updated;
         app.pending_report = report::pending() && !play::game_running();
-        if then != Action::None && app.state == State::Installed {
+        if then != Action::None && app.playable() {
             app.compile(then, device);
         }
         while !app.quit {
@@ -3191,6 +3217,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 State::Installed => b"The game is installed.".to_vec(),
                 State::NeedsUpdate => b"The game is installed from the disc and needs title update 6.".to_vec(),
                 State::NotInstalled => b"The game is not installed.".to_vec(),
+                State::Mixed => b"The game is installed, beside files in another language that it refuses.".to_vec(),
             };
             frame.corner =
                 if setup::USES_UPDATE { b"TITLE UPDATE 6".to_vec() } else { b"DISC VERSION 1.0.557".to_vec() };

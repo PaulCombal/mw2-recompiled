@@ -9,7 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="docs/images/readme/download.svg" alt="Download the latest release"></a>
+  <a href="../../releases/latest"><img src="docs/images/readme/download.svg" alt="Download the latest release"></a><br>
+  <sub>— or —</sub><br><br>
+  <a href="https://recomplauncher.com/game/mw2-recompiled"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="36"></picture></a>
 </p>
 
 <table>
@@ -21,7 +23,7 @@
 
 <a id="features" href="#features"><img src="docs/images/readme/h-features.svg" alt="Features" height="56"></a>
 
-<img src="docs/images/readme/features.svg" width="100%" alt="60 fps or more; up to 4K, 16:9, 16:10 or 4:3; 1 to 4 players in split screen; Steam invites; LAN system link; PC custom maps (beta)">
+<img src="docs/images/readme/features.svg" width="100%" alt="60 fps or more; up to 4K, 16:9, 16:10 or 4:3; 1 to 4 players in split screen; Steam invites; online play, opt-in; PC custom maps (beta)">
 
 - **Campaign and multiplayer**, with split screen for up to four controllers.
 - **Online with friends**: private matches and system link, through Steam invites or on your local network.

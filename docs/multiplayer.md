@@ -509,7 +509,12 @@ Enumerations of Live title servers and downloadable content end at once, empty.
 When a Live-signed-in player joins a system-link game, the title asks which
 stats to use; the automatic join answers Live (`set useonlinestats 1`), so the
 rank is the same in private matches and system link. With `none`, the Live menu
-refuses as signed out.
+refuses as signed out: its popup's Sign In (`xsigninlive`) asks for the sign-in
+screen with online profiles only, which there is none of, and the runtime shows a
+notice along the bottom of the screen instead, saying a network is chosen under
+the launcher's NETWORK (`src/runtime/notice.rs`). The title asks for that screen
+nowhere else; the privilege checks it makes every frame are no sign of a player
+wanting Live.
 
 ## Switches
 

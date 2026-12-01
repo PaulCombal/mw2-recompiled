@@ -450,8 +450,12 @@ USA/Europe ones hashed from `mw2/update/` by `build.rs`, the others written in
 `setup.rs`), and each patch is applied in memory and the result's image checked
 against the one the build was made from.
 Only then are the disc's `.ff`, `.pak` and `.bik` copied into `game/` (a file
-already there, whole, is kept, so an install cut short resumes; each is written
-under a `.part` name and renamed when whole), then the update's fastfiles, and
+already there with the disc's size and the disc's first 32 bytes is kept, so an
+install cut short resumes; the size alone does not do, as 35 fastfiles of the
+Spanish and the USA/Europe discs are the same size to the byte, only the
+language in their header differing, and an install from one disc over the
+other's kept them; each is written under a `.part` name and renamed when
+whole), then the update's fastfiles, and
 the two patched executables last: both present and the right ones is what a
 finished install is. With the disc's executables already
 in `game/` (an install made by the disc version), only the update is applied
@@ -460,7 +464,15 @@ and no disc is asked for. A `--tu0` build installs the disc as it is.
 The window tells what `game/` holds the same way, before its first frame
 (`setup::state`): installed when both executables' images are the ones the
 build was made from, needing the update when each is that or the disc's, and
-not installed otherwise. Decrypting and hashing an image is slow enough to
+not installed otherwise; and installed but mixed when a fastfile in `game/`,
+signed (`IWff0100`) or not (`IWffu100`, the campaign's and a custom map's),
+shares no language with `patch_mp.ff`, which every multiplayer start loads
+(`common_mp.ff` in a `--tu0` build). The title stops on such a file when it
+loads it, and an install from one disc over another's left them before the copy
+compared headers. The game stays playable, since a file loaded for one level
+stops no other, and REINSTALL comes first, naming the files: an install from the
+disc replaces its own, and one the disc does not have is for the player to
+remove. Decrypting and hashing an image is slow enough to
 delay the first frame, so the two are hashed on two threads.
 
 The window and the terminal mode run the install on a thread of their own

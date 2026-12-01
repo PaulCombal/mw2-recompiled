@@ -112,6 +112,16 @@ again. A development run only
 logs the request, since nothing tells it where the other build and its image
 are.
 
+Sys_Error, the title's way out of an error it cannot drop back from (one on
+the fastfile thread, say), works the same way: it leaves its message in the
+launch data, its kind at +4 and its text after it, and starts its own
+executable again, whose menus show the message and clear it. A Sys_Error that
+finds a message still there clears it and restarts with none, so an error the
+start itself raises would restart the title for ever, a process each time: a
+fastfile in another disc's language does it ("Language mismatch on download
+content"). That second Sys_Error ends the run instead, and the error is shown
+in a box once the window is gone (`src/hooks/sys_error_restart.rs`).
+
 The image is copied to `PPC_IMAGE_BASE`, and every recompiled function from
 `PPCFuncMappings` is written into the function table, so an indirect call
 finds its target with `PPC_LOOKUP_FUNC`. The main thread then gets a 1 MB guest

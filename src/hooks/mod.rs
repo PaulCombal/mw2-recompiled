@@ -27,6 +27,8 @@ mod coop_frame_size;
     T_MSG_ReadLong
 ))]
 mod coop_slot_index;
+#[cfg(T_CoopConnectPacket)]
+mod coop_version;
 #[cfg(all(
     T_UI_LoadArenas,
     T_UI_ParseInfos,
@@ -46,10 +48,6 @@ mod d3d_hooks;
 #[cfg(T_CL_DisconnectReason)]
 mod disconnect_reason_format;
 mod engine_log;
-#[cfg(T_Com_Init)]
-mod mods;
-#[cfg(T_CoopConnectPacket)]
-mod coop_version;
 #[cfg(all(T_CG_ViewFov, T_CG_CullZoom))]
 mod field_of_view;
 #[cfg(all(T_GlassState_Parse, T_MSG_ReadBit, T_MSG_ReadBits, T_STR_BadGlassPieceIndex, T_Com_Error))]
@@ -66,6 +64,8 @@ mod joinparty_overflow;
 mod map_name_command;
 #[cfg(all(T_G_LoadMigratedGame, T_MemFile_BeginSegment, T_Com_Error, T_DATA_MigrationHeader, T_STR_CorruptedFile))]
 mod migration_state_size;
+#[cfg(T_Com_Init)]
+mod mods;
 #[cfg(all(T_ProtocolVersion, T_NET_OutOfBandPrint))]
 mod network_version;
 #[cfg(all(T_Session_Create, T_Session_Modify))]
@@ -121,6 +121,8 @@ mod snapshot_entity_count;
 mod sv_command_time_format;
 #[cfg(all(T_SV_UpdateServerCommandsToClient, T_SV_ResendReliableCommands, T_SV_DumpPendingReliableCommands))]
 mod sv_reliable_freeze;
+#[cfg(all(T_Sys_Error, T_DATA_LaunchData))]
+mod sys_error_restart;
 #[cfg(T_Dvar_RegisterInt)]
 mod texture_filtering;
 #[cfg(all(T_UI_ReplaceDirective, T_UI_LookupDirective, T_I_strncpyz, T_Com_PrintMessage))]

@@ -19,25 +19,34 @@
 //                                        convert a PC map with the stock 360 files
 //                                        in a folder (the game's), and the PC
 //                                        game's pictures and sounds
+//     map-port show <file.ff> <type> <name>
+//                                        every number and string of an asset, one
+//                                        path = value a line (src/patch.rs)
+//     map-port get <file.ff> <type> <name> <path>
+//                                        one of them
+//     map-port patch <file.ff> <out.ff> <type>:<name>... [--set <type>:<name>:<path>=<value>]...
+//                                        a mod's patch zone: those assets of a stock
+//                                        file, changed so, in an unsigned file of
+//                                        their own
 
 use mw2_mapport::error::{Error, Result};
 use mw2_mapport::fastfile::{self, Fastfile};
 use mw2_mapport::images::{self, Picture};
+use mw2_mapport::patch;
 use mw2_mapport::port::{self, PcMap, PortOptions};
 use mw2_mapport::porter::Log;
-use mw2_mapport::query;
 use mw2_mapport::reader::{self, Platform, WriteOptions};
 use mw2_mapport::rules;
 use mw2_mapport::text;
-use mw2_mapport::tree::{Store, Tree};
-use mw2_zone::schema::Schema;
-use std::time::Instant;
+use mw2_mapport::tree::{NodeId, Store, Tree};
 use mw2_mapport::xma;
 use mw2_mapport::zip::Zip;
+use mw2_zone::schema::Schema;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::Instant;
 
 // The converter's text printed as the bytes it stands for (crate::text).
 fn out(line: &str) {
@@ -122,16 +131,20 @@ fn compare(ours: &[u8], theirs: &[u8]) {
     }
 }
 
-fn read_any(st: &mut Store, file: &str, lenient: bool) -> Result<(Fastfile, Tree, &'static Schema, &'static Platform)> {
+// A file's tree, and every asset it loaded with where it starts (reader::read_tree).
+type Read = (Fastfile, Tree, Vec<(NodeId, usize)>, &'static Schema, &'static Platform);
+
+fn read_any(st: &mut Store, file: &str, lenient: bool) -> Result<Read> {
     let ff = fastfile::read_fastfile(Path::new(file))?;
     let (rules, plat) = platform(&ff)?;
-    let (tree, _) = reader::read_tree(st, rules, plat, ff.zone.clone(), lenient)?;
-    Ok((ff, tree, rules, plat))
+    let (tree, starts) = reader::read_tree(st, rules, plat, ff.zone.clone(), lenient)?;
+    Ok((ff, tree, starts, rules, plat))
 }
 
 fn list(file: &str) -> Result<u8> {
     let mut st = Store::new();
-    let (_, tree, _, _) = read_any(&mut st, file, file.contains("common_mp"))?;
+    // Animation data passed over: a list names assets, it reads none of them back.
+    let (_, tree, _, _, _) = read_any(&mut st, file, true)?;
     for (k, &e) in tree.assets.iter().enumerate() {
         let (ty, asset) = {
             let e = st.entry(e);
@@ -139,7 +152,7 @@ fn list(file: &str) -> Result<u8> {
         };
         let a = asset.filter(|&a| st.is_struct(Some(a)));
         let kind = a.map_or("(alias)", |a| st.st(a).asset);
-        let name = a.map(|a| query::name(&mut st, a).unwrap_or_else(|| "-".to_string())).unwrap_or_default();
+        let name = a.map(|a| patch::asset_name(&mut st, a).unwrap_or_else(|| "-".to_string())).unwrap_or_default();
         out(&format!("{k:4} {ty:<14} {kind:<22} {name}\n"));
     }
     Ok(0)
@@ -147,7 +160,7 @@ fn list(file: &str) -> Result<u8> {
 
 fn canonical(file: &str, expected: &str) -> Result<u8> {
     let mut st = Store::new();
-    let (_, tree, rules, plat) = read_any(&mut st, file, false)?;
+    let (_, tree, _, rules, plat) = read_any(&mut st, file, false)?;
     let out = reader::write_tree(&mut st, &tree, rules, plat, &WriteOptions::default(), None)?.zone;
     let want = read_all(expected)?;
     compare(&out, &want);
@@ -238,6 +251,121 @@ fn port(pc: &str, out_dir: &str, stock_dir: &str, game_dir: Option<&str>) -> Res
     Ok(0)
 }
 
+// A stock 360 file read for a patch: animation data passed over, streamed pictures marked
+// with their pak entries.
+fn read_lenient(st: &mut Store, file: &str) -> Result<(Tree, &'static Schema, &'static Platform)> {
+    let (ff, tree, starts, rules, plat) = read_any(st, file, true)?;
+    if ff.pc {
+        return Err(Error::new(format!("{file} is a PC fastfile; a patch is made from the 360's")));
+    }
+    port::mark_streamed(st, &ff, starts)?;
+    Ok((tree, rules, plat))
+}
+
+fn show(file: &str, ty: &str, name: &str) -> Result<u8> {
+    let mut st = Store::new();
+    let (tree, rules, _) = read_lenient(&mut st, file)?;
+    let (asset, _) = patch::find_asset(&mut st, &tree, ty, name)?;
+    for line in patch::show(&mut st, asset, rules)? {
+        out(&format!("{line}\n"));
+    }
+    Ok(0)
+}
+
+fn get(file: &str, ty: &str, name: &str, path: &str) -> Result<u8> {
+    let mut st = Store::new();
+    let (tree, rules, _) = read_lenient(&mut st, file)?;
+    let (asset, _) = patch::find_asset(&mut st, &tree, ty, name)?;
+    let place = patch::resolve(&mut st, asset, path, rules)?;
+    out(&format!("{}\n", patch::get(&st, place, rules)?));
+    Ok(0)
+}
+
+// "<type>:<name>" -> (type, name)
+fn asset_spec(spec: &str) -> Result<(&str, &str)> {
+    spec.split_once(':').ok_or_else(|| Error::new(format!("{spec}: an asset is <type>:<name>")))
+}
+
+fn make_patch(file: &str, out_file: &str, rest: &[&str]) -> Result<u8> {
+    let mut assets = Vec::new();
+    let mut sets = Vec::new();
+    let mut k = 0;
+    while k < rest.len() {
+        if rest[k] == "--set" {
+            let s = rest.get(k + 1).ok_or_else(|| Error::new("--set needs <type>:<name>:<path>=<value>"))?;
+            let (target, value) = s
+                .split_once('=')
+                .ok_or_else(|| Error::new(format!("{s}: a change is <type>:<name>:<path>=<value>")))?;
+            let mut parts = target.splitn(3, ':');
+            let (Some(ty), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err(Error::new(format!("{s}: a change is <type>:<name>:<path>=<value>")));
+            };
+            sets.push((ty, name, path, value));
+            k += 2;
+        } else {
+            assets.push(asset_spec(rest[k])?);
+            k += 1;
+        }
+    }
+    // An asset named twice is one asset.
+    let mut unique: Vec<(&str, &str)> = Vec::new();
+    for a in assets {
+        if !unique.iter().any(|(t, n)| t.eq_ignore_ascii_case(a.0) && n.eq_ignore_ascii_case(a.1)) {
+            unique.push(a);
+        }
+    }
+    let assets = unique;
+    if assets.is_empty() {
+        return Err(Error::new("name at least one asset to put in the patch"));
+    }
+    // The multiplayer has a patch_mp.ff of its own (its game modes, killstreaks and menus):
+    // a mod's would stand in for all of it, with only these assets.
+    if Path::new(out_file).file_name().is_some_and(|n| n.eq_ignore_ascii_case("patch_mp.ff")) {
+        return Err(Error::new(
+            "patch_mp.ff is the multiplayer's own patch, which a mod's would replace whole: a patch is made for the \
+             campaign's patch.ff",
+        ));
+    }
+    let mut st = Store::new();
+    let (tree, rules, plat) = read_lenient(&mut st, file)?;
+    let mut entries = Vec::new();
+    let mut held = Vec::new();
+    for (ty, name) in &assets {
+        let (asset, entry) = patch::find_asset(&mut st, &tree, ty, name)?;
+        held.push(asset);
+        entries.push(entry);
+    }
+    let mut done: Vec<((NodeId, usize), String)> = Vec::new();
+    for (ty, name, path, value) in &sets {
+        let i = assets
+            .iter()
+            .position(|(t, n)| t.eq_ignore_ascii_case(ty) && n.eq_ignore_ascii_case(name))
+            .ok_or_else(|| Error::new(format!("{ty} {name} is changed but not put in the patch")))?;
+        let asset = held[i];
+        let place = patch::resolve(&mut st, asset, path, rules)?;
+        // Assets share data in a stock file (one expression for two menus): a change to it
+        // is a change to every one of them.
+        let key = patch::place_key(&st, place, rules);
+        let this = format!("{ty} {name} {path}");
+        let shared = done.iter().find(|(k, d)| *k == key && *d != this).map(|(_, d)| d.clone());
+        let was = patch::get(&st, place, rules)?;
+        patch::set(&mut st, place, value, rules)?;
+        let now = patch::get(&st, place, rules)?;
+        match shared {
+            Some(earlier) => out(&format!("{ty} {name} {path}: {now}, the same value as {earlier}, which it shares\n")),
+            None => out(&format!("{ty} {name} {path}: {was} -> {now}\n")),
+        }
+        done.push((key, this));
+    }
+    let chosen = entries.clone();
+    let entries = patch::with_what_they_need(&mut st, &tree, &entries)?;
+    let count = entries.len();
+    let (zone, ff) = patch::patch_file(&mut st, &tree, entries, &chosen, rules, plat)?;
+    std::fs::write(out_file, &ff).map_err(|_| Error::new(format!("cannot write {out_file}")))?;
+    out(&format!("{out_file}: {} assets, {zone} bytes of zone, {} bytes\n", count, ff.len()));
+    Ok(0)
+}
+
 fn atoi(s: &str) -> i32 {
     // As C's atoi: leading blanks, a sign, digits; nothing else read.
     let s = s.trim_start();
@@ -264,6 +392,9 @@ fn run(args: &[String]) -> Result<Option<u8>> {
         [_, "xma", wav, out] => encode_sound(wav, out)?,
         [_, "port", pc, out, stock] => port(pc, out, stock, None)?,
         [_, "port", pc, out, stock, game] => port(pc, out, stock, Some(game))?,
+        [_, "show", file, ty, name] => show(file, ty, name)?,
+        [_, "get", file, ty, name, path] => get(file, ty, name, path)?,
+        [_, "patch", file, out_file, rest @ ..] => make_patch(file, out_file, rest)?,
         _ => return Ok(None),
     }))
 }
@@ -281,7 +412,7 @@ fn main() -> ExitCode {
         }
     }
     eprint!(
-        "usage: map-port roundtrip <file.ff>...\n       map-port canonical <file.ff> <zone>\n       map-port fit <file.iwd> <picture> <limit> <out>\n       map-port list <file.ff>\n       map-port iwi <file.iwd> <picture> <out>\n       map-port xma <file.wav> <out>\n       map-port port <map.ff> <out dir> <stock dir> [PC game folder]\n"
+        "usage: map-port roundtrip <file.ff>...\n       map-port canonical <file.ff> <zone>\n       map-port fit <file.iwd> <picture> <limit> <out>\n       map-port list <file.ff>\n       map-port iwi <file.iwd> <picture> <out>\n       map-port xma <file.wav> <out>\n       map-port port <map.ff> <out dir> <stock dir> [PC game folder]\n       map-port show <file.ff> <type> <name>\n       map-port get <file.ff> <type> <name> <path>\n       map-port patch <file.ff> <out.ff> <type>:<name>... [--set <type>:<name>:<path>=<value>]...\n"
     );
     ExitCode::from(2)
 }

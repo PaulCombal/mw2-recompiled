@@ -13,10 +13,10 @@ use std::process::Command;
 
 // Hooks per title, version and diagnostics. A build that has a new one says so here.
 const EXPECTED: [(&str, &str, bool, usize); 6] = [
-    ("sp", "tu6", true, 32),
-    ("sp", "tu6", false, 28),
-    ("mp", "tu6", true, 62),
-    ("mp", "tu6", false, 55),
+    ("sp", "tu6", true, 33),
+    ("sp", "tu6", false, 29),
+    ("mp", "tu6", true, 63),
+    ("mp", "tu6", false, 56),
     ("sp", "tu0", true, 19),
     ("mp", "tu0", true, 19),
 ];

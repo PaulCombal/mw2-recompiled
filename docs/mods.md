@@ -99,6 +99,56 @@ lists them (`file mods/<mod>/<name>`, `shaders/src/marker.rs`, `game_files` and
 `mod_folders`) -- every mod named, for either game, since the cache holds both games' shaders, so a mod turned on, off or changed sends the launcher through the pass
 again, as a changed game file does.
 
+### A stock asset changed: map-port patch
+
+`map-port` (`mapport/map_port.rs`, `mapport/src/patch.rs`) makes a campaign mod's
+`patch.ff` from the game's own fastfiles, holding only the assets changed:
+
+    map-port show  <file.ff> <type> <name>          every number and string of an asset
+    map-port get   <file.ff> <type> <name> <path>   one of them
+    map-port patch <file.ff> <out.ff> <type>:<name>... [--set <type>:<name>:<path>=<value>]...
+
+A type is as `map-port list` names it (`menu`, `material`, `rawfile`, `weapon`, ...); a menu
+is found in the menu lists that hold it too. `show` prints one `path = value` line a
+member, and a path names a member for `get` and `--set`: names joined by dots, `[k]` for
+an element. `--set` changes numbers (and enums) only, not strings or what a pointer
+points at. The patch is an unsigned file the campaign loads as it is. Since the patch
+loads before `ui` and `common`, its copy of an asset is the one the game uses
+(`Ignoring asset 'subtitles' of type menu, between fastfiles patch and common` in the
+engine log).
+
+What the chosen assets point at elsewhere in the stock file goes into the patch with them:
+a struct they point at the start of (and what it points at, looked through the same way),
+and the stock asset holding anything else (a material's technique set, a menu list that
+shares a menu). Those copies are the stock assets unchanged. Before a patch is kept it is
+read back and written again, which must give the same bytes, and each chosen asset read
+back must hold every number and string it held as changed, but for a union that can hold
+a pointer (a shader argument's constant), whose numbers may be that pointer; a patch that
+fails either is refused, not written. Every menu of `ui.ff` and `common.ff` makes one
+(198), as did the first 42 materials, technique sets, raw files, effects and localized
+strings of `trainer.ff`; of its first 42 models 2 were refused, and 7 of its 42 weapons,
+where a physics preset or an effect's visuals are shared in ways not carried over (a weapon
+leading into the level's effects world). In the game: the subtitles patch below, and a
+patch of `compassv2` and `pausedmenu` that took eleven assets (materials, technique sets,
+`ui/hud.txt` and `ui/ingame.txt` whole) loaded `trainer` without an error, the engine log
+naming every asset taken from it. An animation's translation frames are not carried: of
+every tenth animation of `trainer.ff`, the 18 of 95 that have them are refused, and so is
+whatever leads to one. The launcher's shader pass finds no shader in a material's patch,
+which is not looked into.
+
+Data a stock file shares between assets is one copy in the patch too: `subtitles` and
+`subtitles_chaplin` have one expression, and a change to one is a change to both (`patch`
+says so). The multiplayer is not served: its `patch_mp.ff` holds the game modes, killstreaks
+and menus, and a mod's would replace it whole, so `patch` refuses that name.
+
+The campaign's dialogue subtitles, for one, are drawn 60 units left of the screen's centre
+on the console, by an expression on the `subtitles` menu's item (`rect` x = -60); a mod that
+centres them:
+
+    p='items[0].floatExpressions[0].expression.entries[2].data.operand.internals.intVal'
+    map-port patch common.ff mods/subtitles_centred/patch.ff menu:subtitles menu:subtitles_chaplin \
+        --set "menu:subtitles:$p=0"
+
 ## The launcher
 
 MODS (`launcher/src/mods.rs`) lists the folders in `mods/`, one at a time, with what each holds

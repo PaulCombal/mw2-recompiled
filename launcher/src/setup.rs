@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) const GAME_FOLDER: &str = "game";
@@ -140,6 +140,10 @@ pub enum State {
     NotInstalled,
     NeedsUpdate,
     Installed,
+    // Installed, with fastfiles in another language than the game's, which the title
+    // refuses when it loads them (odd_fastfiles_found): an install from the disc replaces
+    // its own. Playable all the same, as a file loaded only for one level stops no other.
+    Mixed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -309,17 +313,40 @@ fn is_game_file(name: &str) -> bool {
     [".ff", ".pak", ".bik"].iter().any(|end| lower.ends_with(end))
 }
 
-// Copies the disc's game files into game/. What is already there, whole, is kept: an
-// install cut short resumes.
+// The first bytes of a file, fewer when it is shorter; none when it cannot be read.
+fn head(path: &Path, length: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(length);
+    if let Ok(file) = fs::File::open(path) {
+        let _ = file.take(length as u64).read_to_end(&mut bytes);
+    }
+    bytes
+}
+
+// How much of a file's start is compared with the disc's before it is kept: a fastfile's
+// header, which holds its language (fastfile_language).
+const COMPARED_HEAD: usize = 0x20;
+
+// Copies the disc's game files into game/. What is already there, whole and with the
+// disc's header, is kept: an install cut short resumes. The size alone does not do: a
+// fastfile of another language's disc can be its size to the byte, with only its
+// language in the header differing (35 of the Spanish and the USA/Europe discs' are), and
+// the title refuses the two languages side by side.
 fn copy_game(disc: &mut Disc, from: &Path, shown: Shown<'_>) -> Result<(), Stop> {
     let folder = Path::new(GAME_FOLDER);
-    let copy: Vec<_> = disc
-        .files()
-        .iter()
-        .filter(|file| is_game_file(&file.name))
-        .filter(|file| fs::metadata(folder.join(&file.name)).ok().is_none_or(|kept| !kept.is_file() || kept.len() != file.size))
-        .cloned()
-        .collect();
+    let mut copy = Vec::new();
+    for file in disc.files().iter().filter(|file| is_game_file(&file.name)).cloned().collect::<Vec<_>>() {
+        let to = folder.join(&file.name);
+        if fs::metadata(&to).is_ok_and(|kept| kept.is_file() && kept.len() == file.size) {
+            let mut wanted = vec![0u8; COMPARED_HEAD.min(file.size as usize)];
+            if disc.read(&file, 0, &mut wanted).is_err() {
+                return Err(Failed(format!("Could not read {} from {}.", file.name, from.display())));
+            }
+            if head(&to, wanted.len()) == wanted {
+                continue;
+            }
+        }
+        copy.push(file);
+    }
     let needed: u64 = copy.iter().map(|file| file.size).sum();
     shown.total(needed);
     // Where the free space cannot be told, the copy is tried.
@@ -411,10 +438,54 @@ fn get_update(disc: &KnownDisc, given: &Path) -> Result<BTreeMap<String, Vec<u8>
     got.map_err(|why| Stop::NoUpdate(format!("Title update 6 could not be downloaded: {why}.")))
 }
 
-/// What game/ holds, by the executables in it.
+// A fastfile's languages: a bit for each (English 1, Spanish 0x10), big-endian at +0x15
+// of its header, signed ("IWff0100", the multiplayer's) or not ("IWffu100", the
+// campaign's and a custom map's). None for what is not one.
+fn fastfile_language(path: &Path) -> Option<u32> {
+    let bytes = head(path, 0x19);
+    (bytes.len() == 0x19 && (bytes.starts_with(b"IWff0100") || bytes.starts_with(b"IWffu100")))
+        .then(|| u32::from_be_bytes([bytes[0x15], bytes[0x16], bytes[0x17], bytes[0x18]]))
+}
+
+// The fastfile every multiplayer start loads, whose language the game's others must
+// share: the update's patch, or the disc's common fastfile in a build without the update.
+const LANGUAGE_OF: &str = if USES_UPDATE { "patch_mp.ff" } else { "common_mp.ff" };
+
+// The fastfiles of game/ that the title refuses beside the one every multiplayer start
+// loads, by name, sorted: a later fastfile that shares no language with the first stops
+// the start, or the level, that loads it ("Language mismatch on download content"). An
+// install from one disc over another's left them, keeping the files whose sizes matched
+// (copy_game, before it compared headers); a fastfile the disc does not have, which no
+// install replaces -- a custom map made for another language -- is named too, for the
+// player to remove.
+fn odd_fastfiles() -> Vec<String> {
+    let folder = Path::new(GAME_FOLDER);
+    let Some(language) = fastfile_language(&folder.join(LANGUAGE_OF)) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut odd: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.to_ascii_lowercase().ends_with(".ff"))
+        .filter(|name| fastfile_language(&folder.join(name)).is_some_and(|mask| mask & language == 0))
+        .collect();
+    odd.sort();
+    odd
+}
+
+// What the last look at game/ found odd_fastfiles, for the window to name.
+static ODD_FASTFILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The fastfiles in another language than the game's that the last `state` found; empty
+/// but for State::Mixed.
+pub fn odd_fastfiles_found() -> Vec<String> {
+    ODD_FASTFILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// What game/ holds, by the executables in it and the languages of its fastfiles.
 fn detect() -> State {
     // The window asks before its first frame, and each executable's image takes about
     // half a second to decrypt and hash: the two are hashed side by side.
+    ODD_FASTFILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
 
     // None for an executable missing; then none for one that is not an executable.
     fn hash(title: &Title) -> Option<Option<String>> {
@@ -440,7 +511,11 @@ fn detect() -> State {
         known &= is_installed || hash.as_deref() == Some(title.disc);
     }
     if installed {
-        State::Installed
+        // Mixed is installed and playable, so only a whole install is looked at for it.
+        let odd = odd_fastfiles();
+        let mixed = !odd.is_empty();
+        *ODD_FASTFILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = odd;
+        if mixed { State::Mixed } else { State::Installed }
     } else if known {
         State::NeedsUpdate
     } else {

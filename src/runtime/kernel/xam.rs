@@ -14,7 +14,7 @@ use crate::guest::{Memory, Register, kernel_import};
 use crate::log::{c_string, log_error, log_info, log_warn};
 use crate::runtime::online::{self, SESSION_INFO_SIZE, Session as SessionInfo, SessionListing, SessionNumber};
 use crate::runtime::online::{SessionFound, SessionSearch, SessionWant};
-use crate::runtime::{friends, presence, signin};
+use crate::runtime::{friends, notice, presence, signin};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Write;
@@ -314,7 +314,15 @@ kernel_import!(XamUserCreateStatsEnumerator, |ctx, _memory| {
 
 // (panes, flags). The console's sign-in screen, which is signin's here; the title hears
 // of what was chosen as a change of who is signed in.
+// With no network chosen, the title's "not signed in to Xbox LIVE" popup asks for it with
+// online profiles only (xsigninlive, the popup's Sign In), which nothing here can give: the
+// notice says where the network is chosen. The title asks for no such thing on its own.
 kernel_import!(XamShowSigninUI, |ctx, _memory| {
+    const ONLINE_PROFILES_ONLY: u32 = 0x2;
+    if ctx.r4.as_u32() & ONLINE_PROFILES_ONLY != 0 && !online::live() {
+        log_info!("xam: Xbox LIVE asked for with no network chosen");
+        notice::live_off();
+    }
     signin::ask();
     ctx.r3.u64 = u64::from(ERROR_SUCCESS);
 });

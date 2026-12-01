@@ -629,8 +629,15 @@ struct StockRead {
 /// animation data, which can't be read back out of the tree, may be left rough in
 /// common_mp.
 fn stock_tree(st: &mut Store, p: &Path, ff: &Fastfile) -> Result<Tree> {
-    let (tree, mut starts) =
+    let (tree, starts) =
         reader::read_tree(st, rules::xbox()?, reader::xbox(), ff.zone.clone(), base_of(p) == "common_mp")?;
+    mark_streamed(st, ff, starts)?;
+    Ok(tree)
+}
+
+/// Each picture of a stock 360 file's tree whose pixels are in the disc's picture packs
+/// marked with its pak entries, from the assets read_tree found and where they start.
+pub fn mark_streamed(st: &mut Store, ff: &Fastfile, mut starts: Vec<(NodeId, usize)>) -> Result<()> {
     // The pak table lists the levels of the pictures streamed from the disc's picture
     // packs (`streaming` set), four entries a picture, in the order the zone has them.
     starts.sort_by_key(|&(_, start)| start);
@@ -643,7 +650,7 @@ fn stock_tree(st: &mut Store, p: &Path, ff: &Fastfile) -> Result<Tree> {
         st.st_mut(d).pak = Some(Arc::new(entries));
         k += 1;
     }
-    Ok(tree)
+    Ok(())
 }
 
 fn look(st: &mut Store, z: &[u8], tree: &Tree) -> Result<Survey> {
@@ -1273,9 +1280,8 @@ impl MapPort {
                 }
             })();
             match made {
-                Err(e) if e.is_error() => {
-                    self.say(&format!("  note: the menus' picture of the map couldn't be made, so they show none: {e}"))?
-                }
+                Err(e) if e.is_error() => self
+                    .say(&format!("  note: the menus' picture of the map couldn't be made, so they show none: {e}"))?,
                 Err(e) => return Err(e),
                 Ok(()) => {}
             }
@@ -1536,7 +1542,7 @@ fn reserve_callback_block(st: &mut Store, zone: &mut [u8], t: &Tree) -> Result<(
 
 /// The stock pictures copied in whose pixels live in the disc's picture packs: the
 /// container lists where, four entries a picture, in the order the zone has them.
-fn pak_table(st: &mut Store, mut written: Vec<(usize, NodeId)>) -> Result<Vec<PakEntry>> {
+pub fn pak_table(st: &mut Store, mut written: Vec<(usize, NodeId)>) -> Result<Vec<PakEntry>> {
     written.sort_by_key(|&(at, _)| at);
     let mut table = Vec::new();
     for (_, d) in written {

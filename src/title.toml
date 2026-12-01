@@ -42,6 +42,12 @@ T_Job_WaitPredicate = "sub_823F0C80"
 
 # the engine
 T_Com_Error                = "sub_82281FA0"
+# Sys_Error(format, ...) restarts the title with its message in the launch data,
+# DATA_LaunchData (1000 bytes, the message's kind at +4 and its text at +5), for the
+# next start to show; one raised while a message is still there restarts it with
+# none (src/hooks/sys_error_restart.rs)
+T_Sys_Error                = "sub_8233D008"
+T_DATA_LaunchData          = 0x83916CC8
 T_Com_Init                 = "sub_82282500"   # the engine's start, which queues the startup configs (src/hooks/mods.rs)
 T_Com_Printf               = "sub_8227F448"
 T_Com_DPrintf              = "sub_8227F540"
@@ -383,6 +389,8 @@ T_Job_WaitPredicate = "sub_823B7840"
 
 # the engine
 T_Com_Error                = "sub_822830F0"
+T_Sys_Error                = "sub_8230D728"
+T_DATA_LaunchData          = 0x83A52C48
 T_Com_Init                 = "sub_82283650"   # the engine's start, which queues the startup configs (src/hooks/mods.rs)
 T_Com_Printf               = "sub_82280908"
 T_Cbuf_AddText             = "sub_8227CF20"

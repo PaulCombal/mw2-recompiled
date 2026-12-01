@@ -10,6 +10,7 @@ pub mod images;
 pub mod materials;
 pub mod num;
 pub mod ordered;
+pub mod patch;
 pub mod paths;
 pub mod pictures;
 pub mod port;

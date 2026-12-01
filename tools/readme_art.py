@@ -150,7 +150,7 @@ FEATURES = [
     ('4K', 'RESOLUTION', '480p to 2160p; 16:9, 16:10, 4:3'),
     ('1–4', 'PLAYERS', 'split screen on one PC'),
     ('STEAM', 'INVITES', 'friends join, no port to open'),
-    ('LAN', 'SYSTEM LINK', 'for players without Steam'),
+    ('ONLINE', 'OPT-IN', 'all online features, off by default'),
     ('MAPS', 'BETA', 'PC custom maps, converted'),
 ]
 def tiles(w=900, cols=3, th=150, gap=14):
