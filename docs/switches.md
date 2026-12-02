@@ -175,7 +175,7 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 | `MW2_IN_PLACE_ANY=1` | offers every single-sampled depth pass for drawing in place, not only the shadow maps the title's memory names, which a replay has none of |
 | `MW2_IN_PLACE_ROW0=1` | draws in place only the passes whose copy lands at the texture's row 0: with `RADV_DEBUG=nohiz`, bit-exact with `MW2_IN_PLACE=0` |
 | `MW2_FORCE_IN_PLACE_AS_QUEUED=1` | every pass waiting to be drawn in place drawn into EDRAM and copied, as when the rule refuses it |
-| `MW2_FORCE_IN_PLACE_COPY_BACK=1` | copies every pass drawn in place back into its EDRAM surface at once, the path MW2 never takes |
+| `MW2_FORCE_IN_PLACE_COPY_BACK=1` | copies every pass drawn in place back into its EDRAM surface at once, a path MW2 takes only now and then ([performance.md](performance.md)) |
 | `MW2_NO_MULTI_DRAW=1` | one call a draw, without `VK_EXT_multi_draw` |
 | `MW2_FORCE_REFUSED_LIBRARIES=vertex\|pixel\|all` | treats the pipeline library of every vertex, pixel or every shader as refused by the driver, so that pipelines are built whole, a library's module made again for them |
 | `MW2_FAKE_FORMAT_UNSUPPORTED=<VkFormat>[:<hex>],...` | the listed formats (VkFormat numbers) lose every feature, or with `:<hex>` those VkFormatFeatureFlags bits (`37:1000`: R8G8B8A8 not filterable), to the renderer's checks and fallbacks (docs/textures.md, docs/rendering.md); not to the depth format's choice (`shaders/src/shader_build.rs`, hashed into the shader build's id) |

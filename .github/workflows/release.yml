@@ -10,7 +10,9 @@
 #
 # The relay players choose with NETWORK SERVER (relay/) is built from this
 # repository alone: its image goes to the GitHub Container Registry under the
-# release's tag, and its Linux binary into the release.
+# release's tag. The release's tools archive holds it and the map converter's
+# map-port (mapport/), for Linux and for Windows, each built by the job of its
+# system.
 name: release
 
 on:
@@ -73,7 +75,7 @@ jobs:
 
       - name: Build
         run: |
-          # The launcher is the same for both titles, and the tools are not shipped:
+          # The launcher is the same for both titles, and the shader translator is not shipped:
           # the campaign's build makes the game and the launcher, the multiplayer's the game.
           for title in sp mp; do
             targets="mw2"; [ $title = sp ] && targets="mw2 launcher"
@@ -100,6 +102,18 @@ jobs:
         with:
           name: release-linux
           path: dist/*
+
+      - name: Build map-port
+        run: |
+          cargo build --release --locked -p mw2-mapport --bin map-port
+          mkdir -p dist-tools/linux
+          cp target/release/map-port dist-tools/linux/
+          strip dist-tools/linux/map-port
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tools-linux-map-port
+          path: dist-tools/
 
   windows:
     # Cross-compiled on Linux with llvm-mingw: the same compiler family and the
@@ -143,7 +157,7 @@ jobs:
 
       - name: Build
         run: |
-          # The launcher is the same for both titles, and the tools are not shipped:
+          # The launcher is the same for both titles, and the shader translator is not shipped:
           # the campaign's build makes the game and the launcher, the multiplayer's the game.
           for title in sp mp; do
             targets="mw2"; [ $title = sp ] && targets="mw2 launcher"
@@ -170,8 +184,24 @@ jobs:
           name: release-windows
           path: dist/*
 
+      - name: Build map-port and the relay
+        run: |
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/x86_64-w64-mingw32-clang
+          cargo build --release --locked -p mw2-mapport --bin map-port --target x86_64-pc-windows-gnullvm
+          (cd relay && cargo build --release --locked --target x86_64-pc-windows-gnullvm)
+          mkdir -p dist-tools/windows
+          cp target/x86_64-pc-windows-gnullvm/release/map-port.exe dist-tools/windows/
+          cp relay/target/x86_64-pc-windows-gnullvm/release/mw2-relay.exe dist-tools/windows/
+          $LLVM_MINGW/bin/llvm-strip dist-tools/windows/map-port.exe dist-tools/windows/mw2-relay.exe
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tools-windows
+          path: dist-tools/
+
   relay:
-    # The image, and the binary out of it for the release.
+    # The image, and the binary out of it for the tools archive: static, so it
+    # runs on any Linux.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -193,15 +223,15 @@ jobs:
           image=ghcr.io/$(echo "${{ github.repository_owner }}" | tr A-Z a-z)/mw2-relay:${{ inputs.version }}
           docker buildx build relay/ --platform linux/amd64 --push --tag $image \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          mkdir -p dist
+          mkdir -p dist-tools/linux
           docker buildx build relay/ --platform linux/amd64 --output type=local,dest=binary
-          cp binary/mw2-relay dist/mw2-relay-${{ inputs.version }}-linux-x86_64
-          ls -la dist
+          cp binary/mw2-relay dist-tools/linux/
+          ls -la dist-tools/linux
 
       - uses: actions/upload-artifact@v6
         with:
-          name: release-relay
-          path: dist/*
+          name: tools-linux-relay
+          path: dist-tools/
 
   release:
     needs: [linux, windows, relay]
@@ -213,6 +243,39 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+
+      - uses: actions/checkout@v6
+        with:
+          path: source
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: tools-*
+          path: dist-tools
+          merge-multiple: true
+
+      - name: Package the tools
+        run: |
+          name=mw2-tools-${{ inputs.version }}
+          mv dist-tools $name
+          # An artifact does not keep the executable bit.
+          chmod +x $name/linux/*
+          cp source/relay/playlists.info source/LICENSE $name/
+          mkdir $name/notices
+          cp source/mapport/NOTICE.md $name/notices/map-port.md
+          cp source/zone/defs/NOTICE.md $name/notices/zone-defs.md
+          cp source/zone/defs_pc/NOTICE.md $name/notices/zone-defs-pc.md
+          cat > $name/README.txt <<'EOF'
+          mw2-relay: the server players choose with NETWORK SERVER in the launcher.
+            mw2-relay --password <password> --playlists playlists.info
+            https://github.com/${{ github.repository }}/blob/${{ inputs.version }}/docs/relay.md
+          map-port: the map converter's command-line tool.
+            https://github.com/${{ github.repository }}/blob/${{ inputs.version }}/docs/mods.md#map-port
+          The relay must be of the players' release (${{ inputs.version }}): a relay of another
+          release and its players refuse each other.
+          EOF
+          zip -qr dist/$name.zip $name
+          unzip -l dist/$name.zip
 
       - name: Draft the release
         env:
@@ -227,7 +290,6 @@ jobs:
           - Built on ${{ github.sha }}
 
           Needs your own copy of the game: an ISO of the Xbox 360 disc, version 1.0.557.
-          Take `linux` or `windows`.
           Extract it anywhere and start `mw2-launcher`: it installs the game from your ISO, then starts it.
           EOF
           gh release create "${{ inputs.version }}" dist/* --repo "${{ github.repository }}" \

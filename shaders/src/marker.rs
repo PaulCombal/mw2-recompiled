@@ -208,6 +208,18 @@ pub fn mod_entries(list: &[u8]) -> Vec<(&[u8], ModGame)> {
     entries
 }
 
+/// Whether a file of a mod's folder, by its path from the folder ('/' between names, any
+/// case), is the mod's own rather than one the game loads: its description -- the
+/// launcher's mod.toml, CoD Xe's mod.arena and preview.dds -- or what its scripts read and
+/// write while they run, below scriptdata/ (its waypoints, which an editor in the game
+/// rewrites, its bots' names). The game hashes none of them for the online fingerprint and
+/// the launcher lists none as a file in place of the game's. The settings files, sp.cfg and
+/// mp.cfg, are the game's to run and each side's to count.
+pub fn mods_own_file(path: &[u8]) -> bool {
+    let path = path.to_ascii_lowercase();
+    matches!(path.as_slice(), b"mod.toml" | b"mod.arena" | b"preview.dds") || path.starts_with(b"scriptdata/")
+}
+
 /// The folders of the mods `list` (MW2_MODS) names for `game`, in its order: `mods/<name>`
 /// beside the game folder. Both: every mod named, whichever game loads it, as the shader
 /// cache holds both games' shaders. A name whose folder is not there gives none.

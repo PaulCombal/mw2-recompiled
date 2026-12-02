@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make the README's pictures in docs/images/readme/: the banner, the download
-button, the feature tiles and the section headings.
+button, the Quiver badge, the feature tiles and the section headings.
 
     tools/readme_art.py
 
@@ -144,6 +144,25 @@ def download(w=390, h=72):
     b += strokes(end + 8, 10, 52, AMBER)
     save('download.svg', svg(w, h, b, 'Download the latest release'))
 
+# ---- the "Get it on Quiver" badge, beside RecompLauncher's own: its frame, size, colours
+# and layout, dark with a border that shows on a light page and a dark one, Quiver's
+# icon at the left. The icon (its launcher's, 96 pixels) is fetched from Quiver's
+# repository at a fixed commit and held in the SVG, which a README shows as a picture
+# that loads nothing else.
+QUIVER_ICON = ('https://raw.githubusercontent.com/tgeorgiadis/quiver-launcher/'
+               'e07aeefb4aa8a1014993269eb727cb9e62de1856/apps/launcher/public/quiver-icon-96.png')
+def quiver_badge(h=56):
+    import base64, urllib.request
+    with urllib.request.urlopen(QUIVER_ICON) as r:
+        icon = base64.b64encode(r.read()).decode()
+    size, left = 30, 56
+    w = round(left + max(measure(BODY, 'GET IT ON', 13, 1.5), measure(HEAD, 'Quiver', size)) + 22)
+    b = f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="12" fill="#05080d" stroke="#3a4452"/>'
+    b += f'<image x="13" y="11" width="34" height="34" href="data:image/png;base64,{icon}"/>'
+    b += text(BODY, 'GET IT ON', 13, left, 23, '#c7d0dc', spacing=1.5)
+    b += text(HEAD, 'Quiver', size, left, 46, '#ffffff')
+    save('quiver.svg', svg(w, h, b, 'Get it on Quiver'))
+
 # ---- feature tiles, in a grid
 FEATURES = [
     ('60+', 'FPS', 'as on the console, or uncapped'),
@@ -173,6 +192,7 @@ def tiles(w=900, cols=3, th=150, gap=14):
 os.makedirs(OUT, exist_ok=True)
 hero()
 download()
+quiver_badge()
 tiles()
 for slug, label in [('features', 'FEATURES'), ('requirements', 'REQUIREMENTS'), ('install', 'INSTALL'),
                     ('launcher', 'THE LAUNCHER'), ('keyboard', 'KEYBOARD'), ('online', 'ONLINE'), ('safety', 'PLAYING ONLINE SAFELY'),

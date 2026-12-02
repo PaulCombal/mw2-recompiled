@@ -247,22 +247,130 @@ pub fn from_mod(relative: &[u8]) -> bool {
     mod_file(&canonical(relative)).is_some()
 }
 
-// A path on a device: on one not mounted, the game folder's, a mod's file first. Each
-// path a mod serves is logged the first time.
+// A path on a device: on one not mounted, the game folder's, a mod's file first.
 fn resolve_on(root: &Path, writable: bool, relative: &[u8]) -> Option<PathBuf> {
-    if !writable && let Some((m, path)) = mod_file(relative) {
-        static SERVED: Mutex<BTreeSet<Vec<u8>>> = Mutex::new(BTreeSet::new());
-        if SERVED.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_ascii_lowercase()) {
-            log_info!("mods: %s from %s", c_string(relative).as_c_str(), m.name.as_c_str());
-        }
+    if !writable && let Some(path) = served_by_mod(relative) {
         return Some(path);
     }
     resolve_insensitive(root, relative)
 }
 
-// Where a name that is not there yet would go. Only ever used under a mount, so there is
-// no case-insensitive match to make: this name is the one being created. None when a
-// component is not a name the host can create.
+// The mod's file at this path, if one has it. Each path a mod serves is logged the
+// first time.
+fn served_by_mod(relative: &[u8]) -> Option<PathBuf> {
+    let (m, path) = mod_file(relative)?;
+    static SERVED: Mutex<BTreeSet<Vec<u8>>> = Mutex::new(BTreeSet::new());
+    if SERVED.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_ascii_lowercase()) {
+        log_info!("mods: %s from %s", c_string(relative).as_c_str(), m.name.as_c_str());
+    }
+    Some(path)
+}
+
+/// A file of the game's at this path below the game folder that a mod stands in for, or
+/// one the game has not got, as an open finds it: a script the title reads out of its
+/// zones and not through an open (hooks/mod_scripts.rs).
+#[cfg(T_Scr_AddSourceBuffer)]
+pub fn mod_path(relative: &[u8]) -> Option<PathBuf> {
+    served_by_mod(&canonical(relative))
+}
+
+/// The file a mod's script names to read or write (hooks/script_functions.rs), by its
+/// path from the mod's folder, as CoD Xe takes it: "scriptdata/" and then plain names,
+/// '/' or '\\' between them. Err for any other name -- one outside scriptdata/, an empty
+/// part, "." or "..", a drive, a name Windows takes for a device (CON, NUL, COM1, ...) or
+/// trims (a trailing dot or space) -- and for one that goes through a link in the mod's
+/// folder, so that a script reaches no file outside that folder whatever string it builds. A read finds the file as an open does, in the last mod that has it,
+/// and None when none has; a write goes there too, or, for a file no mod has, into the
+/// last mod's folder.
+#[cfg(T_Scr_GetFunction)]
+pub fn script_data(name: &[u8], write: bool) -> Result<Option<PathBuf>, ()> {
+    const LONGEST: usize = 240;
+    if name.is_empty() || name.len() > LONGEST {
+        return Err(());
+    }
+    let mut parts = components(name);
+    if !parts.next().is_some_and(|first| first.eq_ignore_ascii_case(b"scriptdata")) {
+        return Err(());
+    }
+    let mut relative = b"scriptdata".to_vec();
+    let mut named = false;
+    for part in parts {
+        if !is_plain_name(part) || !is_host_name(&host_name(part)) {
+            return Err(());
+        }
+        relative.push(b'\\');
+        relative.extend_from_slice(part);
+        named = true;
+    }
+    if !named {
+        return Err(());
+    }
+    let (folder, path) = match mod_file(&relative) {
+        Some((m, path)) => (&m.folder, path),
+        None if !write => return Ok(None),
+        None => {
+            let Some(last) = crate::runtime::mods::mods().last() else { return Ok(None) };
+            (&last.folder, host_path(&last.folder, &relative).ok_or(())?)
+        }
+    };
+    if !through_no_link(&path, folder) {
+        return Err(());
+    }
+    Ok(Some(path))
+}
+
+// One name of a script's path, which every host reads as that name: no separator, drive,
+// "." or "..", no character Windows refuses or trims at the end, no device name.
+#[cfg(T_Scr_GetFunction)]
+fn is_plain_name(part: &[u8]) -> bool {
+    const DEVICES: [&[u8]; 6] = [b"con", b"prn", b"aux", b"nul", b"conin$", b"conout$"];
+    let stem = part.split(|&byte| byte == b'.').next().unwrap_or_default().to_ascii_lowercase();
+    let numbered =
+        stem.len() == 4 && (stem.starts_with(b"com") || stem.starts_with(b"lpt")) && stem[3].is_ascii_digit();
+    !part.is_empty()
+        && part != b"."
+        && part != b".."
+        && !part.ends_with(b".")
+        && !part.ends_with(b" ")
+        && !part.iter().any(|&byte| byte < 0x20 || b"<>:\"|?*".contains(&byte))
+        && !DEVICES.contains(&stem.as_slice())
+        && !numbered
+}
+
+// Whether `path` below the mod's `folder` goes through no link: none of its parts that are
+// there already, `scriptdata` included, is a link (or, on Windows, a junction), a dangling
+// one too, so that a write can follow none out of the folder. What is not there yet is
+// plain names, made as folders and a file.
+#[cfg(T_Scr_GetFunction)]
+fn through_no_link(path: &Path, folder: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(folder) else { return false };
+    let mut at = folder.to_path_buf();
+    for part in relative.components() {
+        at.push(part);
+        let Ok(metadata) = fs::symlink_metadata(&at) else { return true };
+        if is_link(&metadata) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(T_Scr_GetFunction)]
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
+// Where a name that is not there yet would go: under a mount, or in a mod's scriptdata/,
+// where no case-insensitive match is left to make: this name is the one being created.
+// None when a component is not a name the host can create.
 fn host_path(root: &Path, relative: &[u8]) -> Option<PathBuf> {
     let mut out = root.to_path_buf();
     for component in components(relative).filter(|component| !component.is_empty()) {

@@ -34,8 +34,9 @@
 // Placed, the surface's depth in that rectangle is in the texture, and EDRAM keeps the
 // zero of its clear. The next whole clear forgets that; anything that reads the surface
 // first, or writes the texture's copy, has it copied back into the surface first
-// (settle_copy_back), so the surface is what it would have been. MW2 clears the surface
-// before anything reads it, so the copy back is not made in play.
+// (settle_copy_back), so the surface is what it would have been. MW2 mostly clears the
+// surface before anything reads it, but not always: a player's runs copied back once every
+// 5 to 13 frames, though none here does (docs/performance.md).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::recorder;

@@ -12,6 +12,7 @@
   <a href="../../releases/latest"><img src="docs/images/readme/download.svg" alt="Download the latest release"></a><br>
   <sub>— or —</sub><br><br>
   <a href="https://recomplauncher.com/game/mw2-recompiled"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="36"></picture></a>
+  <a href="https://quiverlauncher.com/apps/call-of-duty-modern-warfare-2-mw2-recompiled"><img alt="Get it on Quiver" src="docs/images/readme/quiver.svg" height="36"></a>
 </p>
 
 <table>

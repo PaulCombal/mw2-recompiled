@@ -298,6 +298,8 @@ pub struct Input {
     cursor: *mut sdl::SDL_Cursor,
     gamepads: Vec<*mut sdl::SDL_Gamepad>,
     update_gamepads: bool,
+    // A dialog of the system's is open over the window: nothing is read from the player.
+    held: bool,
     has_gamepad: bool,
     size: Point,
     scale: Point,
@@ -347,6 +349,7 @@ impl Input {
             cursor,
             gamepads: Vec::new(),
             update_gamepads: true,
+            held: false,
             has_gamepad: false,
             size: Point::default(),
             scale: point(1.0, 1.0),
@@ -750,9 +753,20 @@ impl Input {
 
     // ---- what the window asks ----------------------------------------------------------
 
+    /// While `held`, the window is asked for nothing: no key is pressed, no button clicked
+    /// and the pointer is nowhere, as for a modal dialog over it, a file dialog of the
+    /// system's, which SDL shows without waiting for it. The keys and buttons are still
+    /// followed, so that one held across the dialog is not pressed again when it closes.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+    }
+
     /// ImGui::IsKeyPressed of any of `keys`: down this frame, or with `repeat` again by
     /// being held.
     pub fn pressed(&self, keys: &[Key], repeat: bool) -> bool {
+        if self.held {
+            return false;
+        }
         keys.iter().any(|&key| {
             let data = self.key(key);
             let t = data.duration;
@@ -765,19 +779,19 @@ impl Input {
 
     /// ImGui::IsMouseClicked(left): the button went down this frame.
     pub fn clicked(&self) -> bool {
-        self.down[0] && self.down_duration[0] == 0.0
+        !self.held && self.down[0] && self.down_duration[0] == 0.0
     }
 
     pub fn mouse_down(&self) -> bool {
-        self.down[0]
+        !self.held && self.down[0]
     }
 
     pub fn mouse_pos(&self) -> Point {
-        self.pos
+        if self.held { point(NOWHERE, NOWHERE) } else { self.pos }
     }
 
     pub fn mouse_delta(&self) -> Point {
-        self.delta
+        if self.held { point(0.0, 0.0) } else { self.delta }
     }
 
     /// ImGui::GetTime: the frames' times, summed.

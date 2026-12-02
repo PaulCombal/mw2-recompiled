@@ -494,6 +494,8 @@ fn mods_in_terminal(install: Vec<u8>) -> i32 {
                 &about.version,
                 b"  ",
                 &about.game,
+                if about.min_version.is_empty() { &b""[..] } else { b"  needs " },
+                &about.min_version,
                 b"\n    ",
                 &about.description,
                 b"\n",
@@ -506,12 +508,14 @@ fn mods_in_terminal(install: Vec<u8>) -> i32 {
         err(&[&b"The list of mods has no "[..], &install, b".\n"].concat());
         return 1;
     };
+    if crate::mods::needs_newer(&chosen.about) {
+        err(&[&b"Not installed. "[..], &crate::mods::needs_text(&chosen.about), b"\n"].concat());
+        return 1;
+    }
     match crate::catalogue::install(chosen, None) {
         Ok(added) => {
-            if !added.replaced {
-                crate::mods::enable_new(&added.name);
-            }
-            out(&[&added.name[..], if added.replaced { &b" is updated.\n"[..] } else { b" is added.\n" }].concat());
+            crate::mods::settle(&added);
+            out(&[&crate::mods::added_text(&added)[..], b"\n"].concat());
             0
         }
         Err(why) => {

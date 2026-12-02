@@ -367,7 +367,9 @@ destination address, and a texture fetch of that address binds the image.
   not into EDRAM and copied (`renderer_in_place.rs`). The copy's registers
   arrive after the draws, so the pass's start waits on the recorder thread
   until the copy decides it; a pass the rule refuses is drawn into EDRAM and
-  copied as before. The second cascade is drawn below the first, so its edges
+  copied as before. Should the surface be used before its next whole clear,
+  the placed depth is copied back into it first, which is rare but does
+  happen in play. The second cascade is drawn below the first, so its edges
   round differently from the console's by a subpixel
   ([performance.md](performance.md#recording-and-the-gpu)).
 - **A resolve that lands inside a surface started this frame** goes into that

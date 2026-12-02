@@ -7,7 +7,10 @@
 //   - files: every other file of the folder stands in for the game's file of the same
 //     path, or is one the game asks for and has not got -- a fastfile, a movie -- by
 //     the lookup every open goes through (kernel/files.rs). A fastfile so served may be
-//     unsigned, as a fastfile anyone else makes is (hooks/unsigned_fastfiles.rs).
+//     unsigned, as a fastfile anyone else makes is (hooks/unsigned_fastfiles.rs); a
+//     script (.gsc), which the title compiles out of its zones without an open, by the
+//     same lookup (hooks/mod_scripts.rs), and its scripts can call functions the title has
+//     not, to drive bots and to read and write its scriptdata/ (hooks/script_functions.rs).
 //
 // The list is in the order it is given, and a later mod decides over an earlier one:
 // its settings run after, and its file is the one a path finds.
@@ -97,9 +100,10 @@ pub fn settings() -> &'static [(&'static CStr, CString)] {
     })
 }
 
-// The other title's settings file, which this one never reads, and the launcher's
-// description of a mod (launcher/src/catalogue.rs), which the game never opens.
-const NOT_LOADED: [&str; 2] = [if cfg!(mw2_title_mp) { "sp.cfg" } else { "mp.cfg" }, "mod.toml"];
+// The other title's settings file, which this one never reads; and what the mod keeps for
+// itself (marker::mods_own_file): a copy that edited its waypoints, which only the host's
+// scripts read, still plays with the others.
+const OTHER_SETTINGS: &[u8] = if cfg!(mw2_title_mp) { b"sp.cfg" } else { b"mp.cfg" };
 
 // Every file below `folder`, by its path from `root`: lowercase, '/' between names, as
 // the lookup finds it whatever the case of the title's path.
@@ -228,7 +232,7 @@ fn online() -> &'static Online {
         for m in mods() {
             let mut files = Vec::new();
             files_below(&m.folder, &m.folder, &mut files);
-            files.retain(|(name, _)| !NOT_LOADED.iter().any(|skipped| name == skipped.as_bytes()));
+            files.retain(|(name, _)| name.as_slice() != OTHER_SETTINGS && !marker::mods_own_file(name));
             files.sort();
             if files.is_empty() {
                 continue;

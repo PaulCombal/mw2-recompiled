@@ -268,7 +268,11 @@ pub fn commit_on_touch(address: *const c_void) -> bool {
 
 /// Puts `host` in the table the recompiled code looks a guest function up in
 /// (PPC_LOOKUP_FUNC: after the image, a slot per halfword of code), host-endian as
-/// the lookup reads it. False when `guest` is outside the code.
+/// the lookup reads it. False when `guest` is outside the code. Written before any guest
+/// code runs (run.rs), or later only into a slot no code can reach yet: the builtins a
+/// mod's scripts call, placed before the first name is answered with them
+/// (guest::place, hooks/script_functions.rs). Nothing synchronises the write with the
+/// lookups of other threads, so a slot something may already call is never written.
 pub fn set_function(guest: u32, host: ppc_rt::PPCFunc) -> bool {
     use ppc_rt::PPC_CODE_BASE;
     let offset = guest.wrapping_sub(PPC_CODE_BASE as u32);
@@ -276,7 +280,7 @@ pub fn set_function(guest: u32, host: ppc_rt::PPCFunc) -> bool {
         return false;
     }
     let slot = PPC_IMAGE_BASE + PPC_IMAGE_SIZE + u64::from(offset) * 2;
-    // Committed by initialise(), and written before any guest code runs.
+    // Committed by initialise(); see above for when.
     unsafe { base().add(slot as usize).cast::<Option<ppc_rt::PPCFunc>>().write_unaligned(Some(host)) };
     true
 }

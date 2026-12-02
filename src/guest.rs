@@ -326,6 +326,33 @@ macro_rules! guest_hook {
 }
 pub(crate) use guest_hook;
 
+/// Runtime code the guest calls through an address of its own, as it calls a recompiled
+/// function: `guest_code!(|ctx, memory| { ... })` is a GuestCode, which `place` puts
+/// behind an address. The body is safe code, as a hook's is. The builtins a mod's scripts
+/// call are its only use (hooks/script_functions.rs).
+#[cfg(T_DATA_FreeCode)]
+macro_rules! guest_code {
+    (|$ctx:ident, $memory:ident| $body:block) => {{
+        #[inline(always)]
+        fn body($ctx: &mut $crate::guest::PPCContext, $memory: $crate::guest::Memory) $body
+
+        #[allow(unsafe_code)]
+        unsafe extern "C" fn code(ctx: &mut $crate::guest::PPCContext, base: *mut u8) {
+            body(ctx, unsafe { $crate::guest::Memory::new(base) });
+        }
+        code as $crate::guest::GuestCode
+    }};
+}
+#[cfg(T_DATA_FreeCode)]
+pub(crate) use guest_code;
+
+/// Puts `code` behind the guest address `address`, for an indirect call to find, when no
+/// recompiled function starts there. False, and nothing done, otherwise.
+#[cfg(T_DATA_FreeCode)]
+pub fn place(memory: Memory, address: u32, code: GuestCode) -> bool {
+    memory.function_at(address).is_none() && crate::runtime::guest_memory::set_function(address, code)
+}
+
 /// Defines a kernel import the title calls: `kernel_import!(NtSetEvent, |ctx, memory| { ... })`
 /// is the `__imp__NtSetEvent` the generated code declares, and safe code as a hook's body is.
 macro_rules! kernel_import {

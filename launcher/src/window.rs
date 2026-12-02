@@ -281,7 +281,7 @@ fn add_map_job(files: Vec<PathBuf>, cancellable: bool) -> Job {
 enum ModSource {
     File(PathBuf),
     Url(Vec<u8>),
-    Listed(catalogue::Listed),
+    Listed(Box<catalogue::Listed>),
 }
 
 fn add_mod_job(source: ModSource) -> Job {
@@ -293,7 +293,7 @@ fn add_mod_job(source: ModSource) -> Job {
         };
         match added {
             Ok(added) => {
-                let said = cat!(added.name, if added.replaced { " is updated." } else { " is added." });
+                let said = mods::added_text(&added);
                 Ended { added: Some(added), ..Ended::of(Outcome::Done, said) }
             }
             Err(_) if progress.cancelled() => {
@@ -325,10 +325,8 @@ pub fn run_add_mod(from: &[u8], watch: impl FnMut(JobView)) -> (Outcome, Vec<u8>
         watch(JobView(&job));
     }
     let ended = job.join();
-    if let Some(added) = &ended.added
-        && !added.replaced
-    {
-        mods::enable_new(&added.name);
+    if let Some(added) = &ended.added {
+        mods::settle(added);
     }
     (ended.result, ended.error)
 }
@@ -510,14 +508,17 @@ fn network_features(network: settings::Network) -> &'static [&'static str] {
     }
 }
 
-// The mod screen's choice goes ENABLED SP, ENABLED MP, ENABLED BOTH, DISABLED, round.
-fn next_game(game: Option<mods::ModGame>) -> Option<mods::ModGame> {
+// The mod screen's choice goes ENABLED SP, ENABLED MP, ENABLED BOTH, DISABLED, round; for a
+// mod its mod.toml says is for one game, ENABLED for that game and DISABLED.
+fn next_game(game: Option<mods::ModGame>, made_for: mods::ModGame) -> Option<mods::ModGame> {
     use mods::ModGame::*;
-    match game {
-        None => Some(Campaign),
-        Some(Campaign) => Some(Multiplayer),
-        Some(Multiplayer) => Some(Both),
-        Some(Both) => None,
+    match (made_for, game) {
+        (Both, None) => Some(Campaign),
+        (Both, Some(Campaign)) => Some(Multiplayer),
+        (Both, Some(Multiplayer)) => Some(Both),
+        (Both, Some(Both)) => None,
+        (only, Some(game)) if game == only => None,
+        (only, _) => Some(only),
     }
 }
 
@@ -638,6 +639,9 @@ struct App {
     state: State,
     job: Option<Job>,
     picked: Shared,
+    // A file or folder dialog is open, from ask() until its answer is taken (poll): the
+    // window takes no input meanwhile, as a modal dialog's parent.
+    dialog_open: bool,
     filters: Box<[sdl::SDL_DialogFileFilter; 2]>,
     folder_start: CString,
     disc: PathBuf,           // kept across a failed download, for the second attempt
@@ -699,6 +703,7 @@ impl App {
             state: State::NotInstalled,
             job: None,
             picked: Arc::new(Mutex::new(Picked::default())),
+            dialog_open: false,
             filters: Box::new([sdl::SDL_DialogFileFilter { name: std::ptr::null(), pattern: std::ptr::null() }; 2]),
             folder_start: CString::default(),
             disc: PathBuf::new(),
@@ -819,6 +824,7 @@ impl App {
             p.answered = false;
             p.for_action = Some(for_action);
         }
+        self.dialog_open = true;
         self.filters[0] = sdl::SDL_DialogFileFilter { name: what.as_ptr(), pattern: pattern.as_ptr() };
         self.filters[1] = sdl::SDL_DialogFileFilter { name: c"All files".as_ptr(), pattern: c"*".as_ptr() };
         let data = Arc::into_raw(self.picked.clone()).cast_mut().cast();
@@ -844,6 +850,7 @@ impl App {
             p.answered = false;
             p.for_action = Some(for_action);
         }
+        self.dialog_open = true;
         self.folder_start = CString::new(utf8(from)).unwrap_or_default();
         let start = if self.folder_start.is_empty() { std::ptr::null() } else { self.folder_start.as_ptr() };
         let data = Arc::into_raw(self.picked.clone()).cast_mut().cast();
@@ -1144,7 +1151,13 @@ impl App {
                     return;
                 }
                 self.message.clear();
-                let next = ModsNext::Source(ModSource::Listed(self.listed[self.listed_index].clone()));
+                let about = &self.listed[self.listed_index].about;
+                if mods::needs_newer(about) {
+                    self.message = cat!("Not installed. ", mods::needs_text(about));
+                    self.message_is_error = true;
+                    return;
+                }
+                let next = ModsNext::Source(ModSource::Listed(Box::new(self.listed[self.listed_index].clone())));
                 if self.mods_trusted {
                     self.add_mod(next);
                 } else {
@@ -1161,7 +1174,12 @@ impl App {
             Action::ModOn => {
                 if self.mod_index < self.mod_list.len() {
                     let m = self.mod_list[self.mod_index].clone();
-                    mods::set_game(&m.name, next_game(m.game));
+                    if m.game.is_none() && m.needs_newer() {
+                        self.message = cat!("Not enabled. ", mods::needs_text(&m.about));
+                        self.message_is_error = true;
+                        return;
+                    }
+                    mods::set_game(&m.name, next_game(m.game, m.made_for()));
                     self.message.clear();
                     self.read_mods();
                 }
@@ -2190,6 +2208,9 @@ impl App {
         if !m.about.description.is_empty() {
             about = cat!(m.about.description, "\n\n", about);
         }
+        if m.needs_newer() {
+            about = cat!(about, mods::needs_text(&m.about), "\n");
+        }
         about = cat!(
             about,
             "\n",
@@ -2215,12 +2236,17 @@ impl App {
         pick.shown.rule_above = true;
         let place = Entry::new(
             Action::ModOn,
-            game_label(m.game),
+            if m.game.is_none() && m.needs_newer() {
+                cat!("NEEDS ", mw2_launcher::shown(&String::from_utf8_lossy(&m.about.min_version)))
+            } else {
+                game_label(m.game).as_bytes().to_vec()
+            },
             "",
             cat!(
                 about,
                 "\n\nChoose to ",
-                match next_game(m.game) {
+                match next_game(m.game, m.made_for()) {
+                    Some(_) if m.game.is_none() && m.needs_newer() => b"see why it cannot be enabled.".to_vec(),
                     Some(game) if m.game.is_none() =>
                         cat!("enable it for ", game_name(game), ", after the others that are enabled."),
                     Some(game) => cat!("enable it for ", game_name(game), " instead."),
@@ -2278,10 +2304,16 @@ impl App {
             Some(m) => cat!("Installed: version ", m.about.version, "."),
         };
         text = cat!(text, "\n\n", state);
+        let too_new = mods::needs_newer(about);
+        if too_new {
+            text = cat!(text, " ", mods::needs_text(about));
+        }
         let heading = upper(if about.title.is_empty() { &listed.name } else { &about.title });
         let mut pick = Entry::new(Action::NextListed, heading.clone(), heading.clone(), text.clone());
         pick.shown.tag = cat!(number(self.listed_index + 1), " OF ", number(self.listed.len()));
+        let needs = format!("NEEDS {}", mw2_launcher::shown(&String::from_utf8_lossy(&about.min_version)));
         let (label, does) = match installed {
+            _ if too_new => (needs.as_str(), "It cannot be installed on this version."),
             None => (
                 "INSTALL",
                 "Downloads it, checks that it is the archive the list names, and adds it to the mods folder beside \
@@ -2354,6 +2386,7 @@ impl App {
             let mut p = lock(&self.picked);
             if p.answered {
                 p.answered = false;
+                self.dialog_open = false;
                 let for_action = p.for_action.unwrap_or(Action::None);
                 taken = Some((for_action, p.path.clone(), p.paths.clone()));
                 if p.failed {
@@ -2488,12 +2521,10 @@ impl App {
             self.message = ended.error;
             self.message_is_error = ended.result == Outcome::Failed;
             self.read_mods();
-            // A new mod is on, after the others; one updated keeps how it was. Shown.
+            // A new mod is on, after the others; one updated keeps how it was (settle). Shown.
             if let Some(added) = ended.added {
-                if !added.replaced {
-                    mods::enable_new(&added.name);
-                    self.read_mods();
-                }
+                mods::settle(&added);
+                self.read_mods();
                 if let Some(at) = self.mod_list.iter().position(|m| m.name == added.name) {
                     self.mod_index = at;
                 }
@@ -2971,12 +3002,12 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     app.quit = true;
                 }
                 // A profile's new name, or the server's address or password, typed.
-                if app.typing {
+                if app.typing && !app.dialog_open {
                     app.type_key(&event);
                 }
                 // A disc image dropped on the window installs from it; while the update
                 // is what is asked for, the file is the update.
-                if kind == sdl::SDL_EVENT_DROP_FILE && !event.drop.data.is_null() {
+                if kind == sdl::SDL_EVENT_DROP_FILE && !event.drop.data.is_null() && !app.dialog_open {
                     let path = CStr::from_ptr(event.drop.data).to_bytes().to_vec();
                     // On the mods screen, a mod's archive to add.
                     if app.mods_screen {
@@ -3009,6 +3040,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             // The key that ended the typing is not also a choice.
             let typed = was_typing && !app.typing;
 
+            input.hold(app.dialog_open);
             input.new_frame();
             let (size, pixel_scale) = input.display();
             list.clear(font_texture, size);

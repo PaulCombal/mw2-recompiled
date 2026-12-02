@@ -91,7 +91,9 @@ fn numbers(tag: &str) -> Vec<u64> {
         if !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return Vec::new();
         }
-        numbers.push(part.bytes().fold(0u64, |number, digit| number.saturating_mul(10).saturating_add(u64::from(digit - b'0'))));
+        numbers.push(
+            part.bytes().fold(0u64, |number, digit| number.saturating_mul(10).saturating_add(u64::from(digit - b'0'))),
+        );
     }
     numbers
 }
@@ -142,9 +144,55 @@ pub fn judge(release: &Release) -> Result<Check, String> {
     Ok(Check::Newer)
 }
 
+/// Whether this build is older than the release a mod needs, its mod.toml's `min_version`
+/// ("0.9.3" or "v0.9.3"): nothing needed, and a build nobody released, which is taken as the
+/// newest, are not; a version that is not one is one this build does not meet.
+pub fn older_than(needed: &str) -> bool {
+    older(current(), needed)
+}
+
+fn older(current: &str, needed: &str) -> bool {
+    let needed = needed.trim();
+    if needed.is_empty() || current.is_empty() {
+        return false;
+    }
+    let (mut have, mut want) = (numbers(current), numbers(needed));
+    if want.is_empty() {
+        return true;
+    }
+    // 0.9 is 0.9.0.
+    let parts = have.len().max(want.len());
+    have.resize(parts, 0);
+    want.resize(parts, 0);
+    have < want
+}
+
+/// A version as a player reads it: "0.9.3" for "v0.9.3".
+pub fn shown(version: &str) -> &str {
+    let version = version.trim();
+    version.strip_prefix('v').unwrap_or(version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mod_versions() {
+        assert!(!older("v0.9.3", ""));
+        assert!(!older("", "9.9.9")); // a development build
+        assert!(older("v0.9.2", "0.9.3"));
+        assert!(older("v0.9.2", "v0.9.3"));
+        assert!(!older("v0.9.3", "0.9.3"));
+        assert!(!older("v0.9.3", "0.9"));
+        assert!(older("v0.9", "0.9.1"));
+        assert!(!older("v0.10.0", "0.9.9"));
+        assert!(older("v0.9.9", "0.10"));
+        assert!(older("v0.9.3", "next"));
+        assert!(!older("v0.9.3", "  0.9.2 "));
+        assert_eq!(shown("v0.9.3"), "0.9.3");
+        assert_eq!(shown("0.9.3"), "0.9.3");
+    }
 
     #[test]
     fn values_as_written() {

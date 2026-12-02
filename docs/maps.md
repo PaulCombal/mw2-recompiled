@@ -107,7 +107,8 @@ picture; IW4x's arenas name one all the same (`mapimage`).
 
 ## The tool
 
-`map-port` (`cargo build --release -p mw2-mapport`, in `target/release/`) runs the
+`map-port` (in the release's `mw2-tools-<release>.zip`, or `cargo build --release -p
+mw2-mapport`, in `target/release/`) runs the
 converter and its checks from a terminal:
 
     map-port port <map.ff> <out dir> <stock dir> [PC game folder]

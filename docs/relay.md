@@ -12,7 +12,7 @@ relay's machine needs an open port, and no player learns another's address.
 
 ## Running one
 
-The relay is one small program, `mw2-relay`, for Linux. It listens on UDP port
+The relay is one small program, `mw2-relay`, for Linux and Windows. It listens on UDP port
 3074 unless told otherwise. Its version must be the players' release: a relay
 and a game of different protocols refuse each other, and the game's log says
 so.
@@ -37,8 +37,9 @@ With Compose:
 
 To build the image yourself: `docker build -t mw2-relay relay/`.
 
-**Without Docker**, take `mw2-relay-<release>-linux-x86_64` from the release
-(a static binary that needs no library), and run it:
+**Without Docker**, take `mw2-tools-<release>.zip` from the release: it holds
+`mw2-relay` under `linux/` (a static binary that needs no library) and
+`windows/`, and `playlists.info`. Run it:
 
     ./mw2-relay --port 3074 --password <password> [--max 64] [--per-address 16]
                 [--playlists <file>] [--log-file <file>] [--status-port <port>]
@@ -47,7 +48,7 @@ To build the image yourself: `docker build -t mw2-relay relay/`.
 from one IP address: players behind one router share theirs, so a LAN party
 on a relay needs as many as it has players. The password can come from the
 environment instead (`MW2_RELAY_PASSWORD`), which keeps it out of the process
-list. Built from source, `cargo build --release` in `relay/`.
+list. On Windows, the firewall asks to let it in on its first start. Built from source, `cargo build --release` in `relay/`.
 
 `--playlists` is the file Find Game offers (below); the image starts with its
 own, and without one Find Game has nothing to offer. `--log-file` also writes

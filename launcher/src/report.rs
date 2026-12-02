@@ -112,9 +112,11 @@ pub fn make() -> Result<Made, String> {
     line(format!("- System: {}\n", machine::system()));
     line(format!("- Processor: {}\n", machine::processor()));
     line(format!("- Memory: {} GB\n", (machine::memory() + 512) / 1024));
+    line(format!("- Memory modules: {}\n", machine::modules()));
     #[cfg(windows)]
     line(format!("- Memory Integrity: {}\n", machine::memory_integrity()));
     line(format!("- Power: {}\n", machine::power()));
+    line(format!("- Power mode: {}\n", machine::power_mode()));
     system.extend_from_slice(b"- Graphics: ");
     system.extend_from_slice(graphics);
     system.push(b'\n');
@@ -196,6 +198,287 @@ mod machine {
         } else {
             "unknown".into()
         }
+    }
+
+    /// A memory device of the firmware's table (SMBIOS type 17) that holds memory.
+    pub struct Module {
+        pub megabytes: u64,
+        pub kind: String,
+        /// MT/s: the speed it is run at, else the speed it is made for; 0 unknown.
+        pub speed: u32,
+        pub bank: String,
+        pub locator: String,
+    }
+
+    /// The memory devices, `places` of them in the firmware's table, empty or not: built-in
+    /// graphics read the system's memory, and one module where two could be halves what
+    /// they can read. The places name the channels on most machines.
+    pub fn modules_text(places: usize, filled: &[Module]) -> String {
+        if places == 0 {
+            return "unknown (the firmware lists none)".into();
+        }
+        let mut text = format!("{} of {places} filled", filled.len());
+        for (i, module) in filled.iter().enumerate() {
+            text += if i == 0 { ": " } else { ", " };
+            text += &if module.megabytes == 0 {
+                "size unknown".to_string()
+            } else if module.megabytes % 1024 == 0 {
+                format!("{} GB", module.megabytes / 1024)
+            } else {
+                format!("{} MB", module.megabytes)
+            };
+            if !module.kind.is_empty() {
+                text += &format!(" {}", module.kind);
+            }
+            if module.speed != 0 {
+                text += &format!(" at {} MT/s", module.speed);
+            }
+            let place: Vec<&str> =
+                [module.bank.trim(), module.locator.trim()].into_iter().filter(|name| !name.is_empty()).collect();
+            if !place.is_empty() {
+                text += &format!(" in {}", place.join(" / "));
+            }
+        }
+        text
+    }
+
+    /// The firmware's table as Windows hands it over: its type 17 entries, the places, and
+    /// those filled. Each entry is its formatted part, then its strings, each ending in a
+    /// zero, and a zero after the last (two zeros when it has none).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn smbios_modules(table: &[u8]) -> (usize, Vec<Module>) {
+        let byte = |at: usize| table.get(at).copied().unwrap_or(0);
+        let word = |at: usize| u16::from_le_bytes([byte(at), byte(at + 1)]);
+        let (mut places, mut filled) = (0, Vec::new());
+        let mut at = 0;
+        while at + 4 <= table.len() {
+            let (kind, length) = (byte(at), byte(at + 1) as usize);
+            if length < 4 || at + length > table.len() {
+                break;
+            }
+            let mut end = at + length;
+            while end + 1 < table.len() && (table[end] != 0 || table[end + 1] != 0) {
+                end += 1;
+            }
+            let strings = &table[at + length..end.min(table.len())];
+            let string = |index: u8| -> String {
+                if index == 0 {
+                    return String::new();
+                }
+                let text = strings.split(|&b| b == 0).nth(index as usize - 1).unwrap_or_default();
+                String::from_utf8_lossy(text).into_owned()
+            };
+            if kind == 127 {
+                break;
+            }
+            if kind == 17 && length >= 0x15 {
+                places += 1;
+                let field = |offset: usize| if offset + 2 <= length { word(at + offset) } else { 0 };
+                let size = field(0x0C);
+                if size != 0 {
+                    let megabytes = match size {
+                        0xFFFF => 0,
+                        0x7FFF if length >= 0x20 => {
+                            (u32::from_le_bytes([byte(at + 0x1C), byte(at + 0x1D), byte(at + 0x1E), byte(at + 0x1F)])
+                                & 0x7FFF_FFFF) as u64
+                        }
+                        _ if size & 0x8000 != 0 => (size & 0x7FFF) as u64 / 1024,
+                        _ => size as u64,
+                    };
+                    let kind = match byte(at + 0x12) {
+                        0x12 => "DDR",
+                        0x13 => "DDR2",
+                        0x18 => "DDR3",
+                        0x1A => "DDR4",
+                        0x1B => "LPDDR",
+                        0x1C => "LPDDR2",
+                        0x1D => "LPDDR3",
+                        0x1E => "LPDDR4",
+                        0x22 => "DDR5",
+                        0x23 => "LPDDR5",
+                        _ => "",
+                    };
+                    let known = |speed: u16| if speed == 0xFFFF { 0 } else { speed as u32 };
+                    let configured = known(field(0x20));
+                    filled.push(Module {
+                        megabytes,
+                        kind: kind.into(),
+                        speed: if configured != 0 { configured } else { known(field(0x15)) },
+                        bank: string(byte(at + 0x11)),
+                        locator: string(byte(at + 0x10)),
+                    });
+                }
+            }
+            at = end + 2;
+        }
+        (places, filled)
+    }
+
+    /// udev's record of the firmware's table, which anyone may read where the table itself
+    /// is root's: MEMORY_DEVICE_<n>_<field>=<value> lines.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn udev_modules(record: &[u8]) -> (usize, Vec<Module>) {
+        use std::collections::BTreeMap;
+        let mut devices: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
+        for line in record.split(|&b| b == b'\n') {
+            let Some(rest) = line.strip_prefix(b"E:MEMORY_DEVICE_") else { continue };
+            let text = String::from_utf8_lossy(rest);
+            let Some((key, value)) = text.split_once('=') else { continue };
+            let Some((number, field)) = key.split_once('_') else { continue };
+            let Ok(number) = number.parse::<usize>() else { continue };
+            devices.entry(number).or_default().insert(field.into(), value.into());
+        }
+        let places = devices.keys().next_back().map_or(0, |last| last + 1);
+        let mut filled = Vec::new();
+        for fields in devices.values() {
+            let get = |name: &str| fields.get(name).cloned().unwrap_or_default();
+            let size = get("SIZE").parse::<u64>().unwrap_or(0);
+            if get("PRESENT") == "0" || size == 0 {
+                continue;
+            }
+            let speed = |name: &str| get(name).parse::<u32>().unwrap_or(0);
+            let configured = speed("CONFIGURED_SPEED_MTS");
+            filled.push(Module {
+                megabytes: size >> 20,
+                kind: get("TYPE"),
+                speed: if configured != 0 { configured } else { speed("SPEED_MTS") },
+                bank: get("BANK_LOCATOR"),
+                locator: get("LOCATOR"),
+            });
+        }
+        (places, filled)
+    }
+
+    #[cfg(not(windows))]
+    pub fn modules() -> String {
+        match std::fs::read("/run/udev/data/+dmi:id") {
+            Ok(record) => {
+                let (places, filled) = udev_modules(&record);
+                modules_text(places, &filled)
+            }
+            Err(_) => "unknown (no udev record of the firmware's table)".into(),
+        }
+    }
+
+    /// How the system runs the processor: the firmware's platform profile where the
+    /// laptop has one, and the frequency driver, governor and energy preference.
+    #[cfg(not(windows))]
+    pub fn power_mode() -> String {
+        let read = |path: &str| std::fs::read_to_string(path).map(|text| text.trim().to_string()).unwrap_or_default();
+        let mut parts = Vec::new();
+        let profile = read("/sys/firmware/acpi/platform_profile");
+        if !profile.is_empty() {
+            parts.push(format!("platform profile {profile}"));
+        }
+        let cpu = "/sys/devices/system/cpu/cpu0/cpufreq/";
+        let driver = read(&format!("{cpu}scaling_driver"));
+        let governor = read(&format!("{cpu}scaling_governor"));
+        if !governor.is_empty() {
+            let by = if driver.is_empty() { String::new() } else { format!(" ({driver})") };
+            parts.push(format!("governor {governor}{by}"));
+        }
+        let preference = read(&format!("{cpu}energy_performance_preference"));
+        if !preference.is_empty() {
+            parts.push(format!("energy preference {preference}"));
+        }
+        if parts.is_empty() { "unknown".into() } else { parts.join(", ") }
+    }
+
+    #[cfg(windows)]
+    pub fn modules() -> String {
+        use windows::*;
+        const RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+        // SAFETY: asked for the size first, then into a buffer of that size.
+        let data = unsafe {
+            let size = GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0);
+            let mut data = vec![0u8; size as usize];
+            if size == 0 || GetSystemFirmwareTable(RSMB, 0, data.as_mut_ptr().cast(), size) != size {
+                return "unknown (the system did not give the firmware's table)".into();
+            }
+            data
+        };
+        // RawSMBIOSData: four bytes of versions, the table's length, the table.
+        let length = u32::from_le_bytes(data.get(4..8).and_then(|b| b.try_into().ok()).unwrap_or_default()) as usize;
+        let table = data.get(8..8 + length).unwrap_or_default();
+        let (places, filled) = smbios_modules(table);
+        modules_text(places, &filled)
+    }
+
+    /// Windows' power mode (Settings, Power: best power efficiency, balanced or best
+    /// performance), the power plan under it, and the energy saver.
+    #[cfg(windows)]
+    pub fn power_mode() -> String {
+        use std::ffi::c_void;
+        use windows::*;
+        #[repr(C)]
+        #[derive(Clone, Copy, PartialEq)]
+        struct Guid(u32, u16, u16, [u8; 8]);
+        const MODES: [(Guid, &str); 4] = [
+            (Guid(0x961CC777, 0x2547, 0x4F9D, [0x81, 0x74, 0x7D, 0x86, 0x18, 0x1B, 0x8A, 0x7A]), "best power efficiency"),
+            (Guid(0, 0, 0, [0; 8]), "balanced"),
+            (Guid(0x3AF9B8D9, 0x7C97, 0x431D, [0xAD, 0x78, 0x34, 0xA8, 0xBF, 0xEA, 0x43, 0x9F]), "better performance"),
+            (Guid(0xDED574B5, 0x45A0, 0x4F42, [0x87, 0x37, 0x46, 0x34, 0x5C, 0x09, 0xC2, 0x38]), "best performance"),
+        ];
+        type Overlay = unsafe extern "system" fn(*mut Guid) -> u32;
+        type Active = unsafe extern "system" fn(*mut c_void, *mut *mut Guid) -> u32;
+        type FriendlyName =
+            unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *const Guid, *mut u8, *mut u32) -> u32;
+        let mut parts = Vec::new();
+        // SAFETY: powrprof's exports, called as they are declared; the plan's GUID is the
+        // system's to free with LocalFree.
+        unsafe {
+            let library = LoadLibraryW(wide("powrprof.dll").as_ptr());
+            if !library.is_null() {
+                let overlay = GetProcAddress(library, c"PowerGetEffectiveOverlayScheme".as_ptr().cast());
+                if !overlay.is_null() {
+                    let overlay: Overlay = std::mem::transmute(overlay);
+                    let mut mode = Guid(0, 0, 0, [0; 8]);
+                    if overlay(&mut mode) == 0 {
+                        match MODES.iter().find(|(guid, _)| *guid == mode) {
+                            Some((_, name)) => parts.push(name.to_string()),
+                            None => parts.push(format!(
+                                "mode {:08X}-{:04X}-{:04X}-{}",
+                                mode.0,
+                                mode.1,
+                                mode.2,
+                                mode.3.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                            )),
+                        }
+                    }
+                }
+                let active = GetProcAddress(library, c"PowerGetActiveScheme".as_ptr().cast());
+                let friendly = GetProcAddress(library, c"PowerReadFriendlyName".as_ptr().cast());
+                if !active.is_null() && !friendly.is_null() {
+                    let (active, friendly): (Active, FriendlyName) =
+                        (std::mem::transmute(active), std::mem::transmute(friendly));
+                    let mut plan: *mut Guid = std::ptr::null_mut();
+                    if active(std::ptr::null_mut(), &mut plan) == 0 && !plan.is_null() {
+                        let mut name = [0u16; 128];
+                        let mut size = size_of_val(&name) as u32;
+                        let null = std::ptr::null();
+                        if friendly(std::ptr::null_mut(), plan, null, null, name.as_mut_ptr().cast(), &mut size) == 0 {
+                            let length = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+                            parts.push(format!("plan {}", String::from_utf16_lossy(&name[..length])));
+                        }
+                        LocalFree(plan.cast());
+                    }
+                }
+            }
+            #[repr(C)]
+            struct PowerStatus {
+                line: u8,
+                battery: u8,
+                percent: u8,
+                saver: u8,
+                life: u32,
+                full_life: u32,
+            }
+            let mut status = PowerStatus { line: 0, battery: 0, percent: 0, saver: 0, life: 0, full_life: 0 };
+            if GetSystemPowerStatus((&raw mut status).cast()) != 0 && status.saver & 1 != 0 {
+                parts.push("energy saver on".into());
+            }
+        }
+        if parts.is_empty() { "unknown".into() } else { parts.join(", ") }
     }
 
     pub fn displays() -> String {
@@ -300,6 +583,10 @@ mod machine {
             ) -> i32;
             pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
             pub fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            pub fn LocalFree(memory: *mut c_void) -> *mut c_void;
+            pub fn GetSystemFirmwareTable(provider: u32, id: u32, buffer: *mut c_void, size: u32) -> u32;
+            pub fn GetSystemPowerStatus(status: *mut c_void) -> i32;
         }
 
         pub fn wide(text: &str) -> Vec<u16> {

@@ -30,7 +30,8 @@ pub struct About {
     pub description: Vec<u8>,
     pub author: Vec<u8>,
     pub version: Vec<u8>,
-    pub game: Vec<u8>, // campaign, multiplayer or both
+    pub game: Vec<u8>,        // campaign, multiplayer or both
+    pub min_version: Vec<u8>, // the oldest release of the game it runs on, "0.9.3"
 }
 
 /// A mod the index lists.
@@ -135,12 +136,127 @@ fn about_of(table: &[(Vec<u8>, Vec<u8>)]) -> About {
         author: get(table, "author"),
         version: get(table, "version"),
         game: get(table, "game"),
+        min_version: get(table, "min_version"),
     }
 }
 
-/// A mod folder's mod.toml, read; nothing when it has none.
+/// A mod folder's mod.toml, read; else its mod.arena, CoD Xe's description of a mod
+/// (arena); nothing when it has neither.
 pub fn about(folder: &Path) -> About {
-    fs::read(folder.join("mod.toml")).map(|text| about_of(&tables(&text)[0])).unwrap_or_default()
+    if let Ok(text) = fs::read(folder.join("mod.toml")) {
+        return about_of(&tables(&text)[0]);
+    }
+    fs::read(folder.join("mod.arena")).ok().and_then(|text| arena(&text)).unwrap_or_default()
+}
+
+// A mod.arena as CoD Xe reads one: a block of key-value pairs between braces, a value quoted
+// or a bare word, with // and /* */ comments; its longname, description, author and revision.
+// CoD Xe takes a name, an author or a revision on one line, without the title's colour codes
+// (^), and not longer than 64, 40 and 24 bytes; a mod.arena has no game.
+fn arena(text: &[u8]) -> Option<About> {
+    let fields = arena_fields(text)?;
+    let field = |key: &str| fields.iter().rev().find(|(k, _)| k == key.as_bytes()).map(|(_, v)| v.as_slice());
+    let line = |key: &str, longest: usize| {
+        let value = field(key).unwrap_or_default().trim_ascii();
+        let plain = value.len() <= longest && !value.iter().any(|&byte| byte < b' ' || byte == 0x7F || byte == b'^');
+        if plain { value.to_vec() } else { Vec::new() }
+    };
+    Some(About {
+        title: line("longname", 64),
+        description: field("description").unwrap_or_default().to_vec(),
+        author: line("author", 40),
+        version: line("revision", 24),
+        game: Vec::new(),
+        min_version: Vec::new(),
+    })
+}
+
+// The first block's pairs, keys lowercase; None for text that is not one.
+fn arena_fields(text: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut tokens = ArenaTokens { text: text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text), at: 0 };
+    if tokens.next()? != (b"{".to_vec(), false) {
+        return None;
+    }
+    let mut fields = Vec::new();
+    loop {
+        let (key, quoted) = tokens.next()?;
+        if !quoted && key == b"}" {
+            return Some(fields);
+        }
+        if (!quoted && key == b"{") || key.is_empty() {
+            return None;
+        }
+        let (value, quoted) = tokens.next()?;
+        if !quoted && (value == b"{" || value == b"}") {
+            return None;
+        }
+        fields.push((key.to_ascii_lowercase(), value));
+    }
+}
+
+struct ArenaTokens<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl ArenaTokens<'_> {
+    // The next token and whether it was quoted; None at the end or at text CoD Xe refuses
+    // (a comment or a quote not closed).
+    fn next(&mut self) -> Option<(Vec<u8>, bool)> {
+        let text = self.text;
+        loop {
+            if self.at >= text.len() {
+                return None;
+            } else if text[self.at].is_ascii_whitespace() {
+                self.at += 1;
+            } else if text[self.at..].starts_with(b"//") {
+                self.at =
+                    text[self.at..].iter().position(|&byte| byte == b'\n').map_or(text.len(), |end| self.at + end);
+            } else if text[self.at..].starts_with(b"/*") {
+                let end = text[self.at + 2..].windows(2).position(|pair| pair == b"*/")?;
+                self.at += 2 + end + 2;
+            } else {
+                break;
+            }
+        }
+        let first = text[self.at];
+        self.at += 1;
+        if first == b'{' || first == b'}' {
+            return Some((vec![first], false));
+        }
+        if first == b'"' {
+            let mut token = Vec::new();
+            while self.at < text.len() {
+                let mut byte = text[self.at];
+                self.at += 1;
+                if byte == b'"' {
+                    return Some((token, true));
+                }
+                if byte == b'\\' && self.at < text.len() {
+                    let escaped = match text[self.at] {
+                        b'"' => Some(b'"'),
+                        b'\\' => Some(b'\\'),
+                        b'n' => Some(b'\n'),
+                        b'r' => Some(b'\r'),
+                        b't' => Some(b'\t'),
+                        _ => None,
+                    };
+                    if let Some(escaped) = escaped {
+                        byte = escaped;
+                        self.at += 1;
+                    }
+                }
+                token.push(byte);
+            }
+            return None;
+        }
+        let mut token = vec![first];
+        while self.at < text.len() && !text[self.at].is_ascii_whitespace() && !b"{}".contains(&text[self.at]) {
+            token.push(text[self.at]);
+            self.at += 1;
+        }
+        Some((token, false))
+    }
 }
 
 // The index's mods; one without a name the MODS screen could list, a zip or a SHA-256 is

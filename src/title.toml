@@ -125,10 +125,11 @@ T_Session_LocalClientNum = "sub_8233C4B0"
 T_SV_UpdateServerCommandsToClient = "sub_822C8D68"
 T_SV_ResendReliableCommands       = "sub_822C8E78"
 T_SV_DumpPendingReliableCommands  = "sub_822C8F50"
-# SV_CheckCommandTime refuses a client command whose time is more than 20
-# seconds ahead of the server's, and prints the refusal with the client's name
-# in the format (src/hooks/sv_command_time_format.rs). va is the title's formatter into
-# a rotating buffer, which that message is built with.
+# SV_CheckCommandTime(client, usercmd) runs a client's command (CoD Xe calls it
+# SV_ClientThink; a bot's command goes through it too, src/hooks/bots.rs). It refuses a
+# command whose time is more than 20 seconds ahead of the server's, and prints the
+# refusal with the client's name in the format (src/hooks/sv_command_time_format.rs). va
+# is the title's formatter into a rotating buffer, which that message is built with.
 T_SV_CheckCommandTime = "sub_822BC778"
 T_va                  = "sub_823160A8"
 # The client's handler for the reason a server disconnects it with (the server
@@ -372,6 +373,68 @@ T_CLIENT_ANGLES     = 453512       # pitch, yaw, roll
 # holds it: the presence strings (src/runtime/presence.rs).
 T_DATA_Spa     = 0x83DA0000
 T_DATA_SpaSize = 644933
+
+# Scripts a mod serves, the functions its scripts call that the title has not, and
+# bots those scripts drive (src/hooks/mod_scripts.rs, script_functions.rs, bots.rs;
+# docs/mods.md). The addresses are CoD Xe's for this executable (its iw4/mp_tu6),
+# each a function the recompiled image has.
+#
+# Scr_AddSourceBuffer(name, name.gsc) is a script's text for the compiler: the raw
+# file's, out of the zones, into the hunk's temporary high memory
+# (Hunk_AllocateTempMemoryHigh(size)), or null when no zone has it.
+T_Scr_AddSourceBuffer         = "sub_8229F2C8"
+T_Hunk_AllocateTempMemoryHigh = "sub_822FDF08"
+# Scr_GetFunction(&name, &type) and Scr_GetMethod(&name, &type) give the compiler a
+# builtin's code by its name, type 0 for any build, or null; the VM calls that code with
+# no argument, a method with the object (scr_entref_t, the entity number in r3's upper
+# half).
+T_Scr_GetFunction   = "sub_82254C38"
+T_Scr_GetMethod     = "sub_82254D88"
+# Called with no name, each registers every builtin of its table, Scr_RegisterFunction
+# (code, name) for each: the code into a list of 1024 (the name kept nowhere), and a call
+# to code not in that list is passed over without a word.
+T_Scr_RegisterFunction = "sub_822963C0"
+# What a builtin reads its arguments with and answers with.
+T_Scr_GetNumParam   = "sub_822ADC88"
+T_Scr_GetString     = "sub_822B33A8"
+T_Scr_GetInt        = "sub_822B2D70"
+T_Scr_GetFloat      = "sub_822B30D0"
+T_Scr_AddInt        = "sub_822ADD18"
+T_Scr_AddString     = "sub_822ADFF0"
+T_Scr_AddUndefined  = "sub_822ADE98"
+T_Scr_AddEntity     = "sub_82259A60"
+T_Scr_Error         = "sub_822AE470"   # longjmps
+T_Scr_ParamError    = "sub_822AE600"   # (index, text), longjmps
+T_GetPlayerEntity   = "sub_8223F540"   # (entref) -> gentity, a script error for one not a player
+T_Scr_ShutdownSystem = "sub_822A36E8"   # the VM's end, at a level's end
+# The 92 bytes between .text's end and BINK's start, which no function has: the
+# builtins' guest addresses, each pointing at runtime code (guest_memory::set_function).
+T_DATA_FreeCode       = 0x8242E5A4
+T_DATA_FreeCodeEnd    = 0x8242E600
+# A test client: SV_AddTestClient() connects one and gives its gentity; each server
+# frame SV_BotUserMove(client) makes its command and hands it to SV_ClientThink (the
+# T_SV_CheckCommandTime above, (client, usercmd)); SV_IsClientBot(clientNum).
+# SV_CalcPings() sets each client's ping; G_SelectWeaponIndex(clientNum, weapon) is a
+# weapon switch the server makes. Info_SetValueForKey(info, key, value) and
+# SV_UserinfoChanged(client) rename one.
+T_SV_AddTestClient     = "sub_822BDCB8"
+T_SV_BotUserMove       = "sub_822C3208"
+T_SV_IsClientBot       = "sub_822C3B10"
+T_SV_CalcPings         = "sub_822C2910"
+T_G_SelectWeaponIndex  = "sub_82261410"
+T_Info_SetValueForKey  = "sub_823167D8"
+T_SV_UserinfoChanged   = "sub_822BBED8"
+T_BG_GetWeaponCompleteDef = "sub_821142C0"   # (weapon) -> def: +4 its WeaponDef (+0x38 inventory type, 3 an alternate mode), +0x40 its alternate's index
+T_BG_GetNumWeapons     = "sub_821143F0"
+T_BG_PlayerHasWeapon   = "sub_820FE5F0"      # (playerState, weapon)
+# The player's use and activate hold (sub_82263500) skips its use check for a bot, by
+# SV_IsClientBot; this is where that call returns.
+T_RET_ActivateHold_IsBot = 0x82263650
+# g_entities (640 bytes an entity, +344 its gclient) and svs (+0 the time, +8 the client
+# count, +12 the clients, 0x97F80 bytes each: +8 deltaMessage, +0x18 the netchan's
+# outgoing sequence, +0x650 userinfo, +0x212D4 ping).
+T_DATA_Entities     = 0x82E2A580
+T_DATA_ServerStatic = 0x8367A010
 
 [sp.tu6]
 

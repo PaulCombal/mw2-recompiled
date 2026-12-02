@@ -25,7 +25,7 @@ use crate::title::{
     T_Com_PrintMessage, T_DATA_ServerTime, T_STR_InvalidCommandTime, T_STR_PercentS, T_SV_CheckCommandTime, T_va,
 };
 
-const CLIENT_NAME: u32 = 0x212B8; // client->name
+const CLIENT_NAME: u32 = 0x21298; // client->name, as the function hands va (addis 2, addi 4760); 0x212B8 is the clan tag
 const FAR_AHEAD: i32 = 20000; // milliseconds, the function's own limit
 
 // sub_822BC778(client = r3, command = r4); the command's time is its first word.

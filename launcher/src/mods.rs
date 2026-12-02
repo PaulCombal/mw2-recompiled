@@ -82,6 +82,12 @@ fn files_below(root: &Path, folder: &Path, out: &mut Vec<Vec<u8>>) {
     }
 }
 
+// What a mod's folder holds that stands in for none of the game's files: its settings,
+// shown apart, and what is the mod's own (marker::mods_own_file).
+fn stands_in(file: &[u8]) -> bool {
+    file != b"sp.cfg" && file != b"mp.cfg" && !mw2_shaders::marker::mods_own_file(file)
+}
+
 /// The mods in mods/, by name; a folder whose name starts with '.' is the launcher's own.
 pub fn list() -> Vec<Mod> {
     let on = named();
@@ -102,7 +108,7 @@ pub fn list() -> Vec<Mod> {
         }
         let mut files = Vec::new();
         files_below(&path, &path, &mut files);
-        files.retain(|file| file != b"sp.cfg" && file != b"mp.cfg" && file != b"mod.toml");
+        files.retain(|file| stands_in(file));
         files.sort();
         let at = on.iter().position(|(n, _)| same_name(n, &name));
         mods.push(Mod {
@@ -142,15 +148,77 @@ pub fn set_game(name: &[u8], game: Option<ModGame>) {
     settings::set_mods(&list.join(&b','));
 }
 
-/// A mod just added, enabled for the game its mod.toml names (a curated mod's), else for
-/// both.
-pub fn enable_new(name: &[u8]) {
-    let game = match catalogue::about(&folder().join(path_of(name))).game.as_slice() {
+impl Mod {
+    /// The game its mod.toml says it is for (`game`), else Both.
+    pub fn made_for(&self) -> ModGame {
+        made_for(&self.about)
+    }
+}
+
+fn made_for(about: &catalogue::About) -> ModGame {
+    match about.game.as_slice() {
         b"campaign" => ModGame::Campaign,
         b"multiplayer" => ModGame::Multiplayer,
         _ => ModGame::Both,
-    };
-    set_game(name, Some(game));
+    }
+}
+
+impl Mod {
+    /// Whether this launcher's release is older than the one its mod.toml says it needs.
+    pub fn needs_newer(&self) -> bool {
+        needs_newer(&self.about)
+    }
+}
+
+/// Whether this launcher's release is older than the one a mod.toml says it needs
+/// (`min_version`, release.rs's older_than): the game of this release lacks something the
+/// mod uses, a script function for one, so it is not enabled.
+pub fn needs_newer(about: &catalogue::About) -> bool {
+    mw2_launcher::older_than(&String::from_utf8_lossy(&about.min_version))
+}
+
+/// "It needs MW2 Recompiled 0.9.3 or later; this is 0.9.2."
+pub fn needs_text(about: &catalogue::About) -> Vec<u8> {
+    let needed = String::from_utf8_lossy(&about.min_version);
+    format!(
+        "It needs MW2 Recompiled {} or later; this is {}. CHECK FOR UPDATES on the main menu gets the newest.",
+        mw2_launcher::shown(&needed),
+        mw2_launcher::shown(mw2_launcher::current())
+    )
+    .into_bytes()
+}
+
+/// A mod just added, enabled for the game its mod.toml names (a curated mod's), else for
+/// both; left disabled when it needs a newer release. Whether it was enabled.
+fn enable_new(name: &[u8]) -> bool {
+    let about = catalogue::about(&folder().join(path_of(name)));
+    if needs_newer(&about) {
+        return false;
+    }
+    set_game(name, Some(made_for(&about)));
+    true
+}
+
+/// What follows a mod added: a new one enabled (enable_new); one updated keeps how it was,
+/// but for one that now needs a newer release, which is disabled.
+pub fn settle(added: &Added) {
+    if !added.replaced {
+        enable_new(&added.name);
+    } else if needs_newer(&catalogue::about(&folder().join(path_of(&added.name)))) {
+        set_game(&added.name, None);
+    }
+}
+
+/// What adding a mod came to, said: added or updated, and why it is left or made disabled
+/// when it needs a newer release (settle).
+pub fn added_text(added: &Added) -> Vec<u8> {
+    let about = catalogue::about(&folder().join(path_of(&added.name)));
+    match (added.replaced, needs_newer(&about)) {
+        (false, false) => cat(&[&added.name, b" is added."]),
+        (true, false) => cat(&[&added.name, b" is updated."]),
+        (false, true) => cat(&[&added.name, b" is added, disabled. ", &needs_text(&about)]),
+        (true, true) => cat(&[&added.name, b" is updated, and disabled. ", &needs_text(&about)]),
+    }
 }
 
 // A name MW2_MODS can carry and a folder can have: letters, digits, '-', '_' and '.', the
@@ -205,7 +273,8 @@ pub struct Added {
 
 /// The mod a zip archive holds put in mods/: the archive's one folder when everything in it
 /// is in one (a mod zipped with its folder, a repository's archive), named after that
-/// folder; else everything, named `name` (the archive's own name). A mod of the same name is
+/// folder; a CoD Xe mod's folder in `_codxe/` (codxe_mod); else everything, named
+/// `name` (the archive's own name). A mod of the same name is
 /// replaced. macOS's __MACOSX folder is left out. With `must_be`, an archive whose mod is
 /// named otherwise is refused before anything is unpacked.
 pub fn add_zip(
@@ -236,7 +305,18 @@ pub fn add_zip(
     // Not a folder of the game's, whose files the mod would stand in for at that path.
     let in_one_folder =
         entries.iter().all(|(_, parts)| parts.len() > 1 && parts[0] == first) && !game_has_folder(&first);
-    let name = clean_name(if in_one_folder { &first } else { name });
+    // What leads to the mod's files in each entry, and the folder that names it.
+    let (leading, named_by) = match codxe_mod(&entries)? {
+        Some(CodxeMod { base, leading, name: inner }) => {
+            entries.retain(|(_, parts)| {
+                codxe_layout(parts, base).is_some_and(|(at, _)| at == leading) && parts[leading - 1] == inner
+            });
+            (leading, Some(inner))
+        }
+        None if in_one_folder => (1, Some(first)),
+        None => (0, None),
+    };
+    let name = clean_name(named_by.as_deref().unwrap_or(name));
     if name.is_empty() {
         return Err(b"The archive gives the mod no name.".to_vec());
     }
@@ -252,7 +332,7 @@ pub fn add_zip(
     let _ = fs::remove_dir_all(&unpacking);
     let unpacked = (|| -> Result<(), Vec<u8>> {
         for (index, parts) in &entries {
-            let parts = if in_one_folder { &parts[1..] } else { &parts[..] };
+            let parts = &parts[leading..];
             if let Some(progress) = progress {
                 if progress.cancelled() {
                     return Err(b"stopped".to_vec());
@@ -293,6 +373,74 @@ pub fn add_zip(
     }
     let _ = fs::remove_dir_all(&aside);
     Ok(Added { name, replaced })
+}
+
+/// A mod made for CoD Xe zipped as a 360's or Xenia's game folder has it: `_codxe/mods/<name>/`
+/// beside `_codxe/codxe.json`, which names the mod CoD Xe plays, or, as its documentation now
+/// lays it out, `_codxe/games/iw4/mods/<name>/` (docs/mods.md, Scripts); `_codxe/` at the
+/// archive's top or in its one folder (a repository's archive), loose files beside it (a
+/// readme, a licence) left out. That folder is the mod, laid out as one here is: how many
+/// names lead to its files in each entry, and its name; the rest of `_codxe/` is CoD Xe's.
+/// None for an archive not laid out so; an error for one holding several mods, or another
+/// game's.
+struct CodxeMod {
+    base: usize,    // where `_codxe/` is
+    leading: usize, // how many names come before a file's path in the mod
+    name: Vec<u8>,
+}
+
+fn codxe_mod(entries: &[(usize, Vec<Vec<u8>>)]) -> Result<Option<CodxeMod>, Vec<u8>> {
+    let Some(base) = codxe_base(entries) else { return Ok(None) };
+    let mut found: Option<(usize, &Vec<u8>)> = None;
+    for (_, parts) in entries {
+        let Some((leading, game)) = codxe_layout(parts, base) else { continue };
+        if let Some(game) = game
+            && !game.eq_ignore_ascii_case(b"iw4")
+        {
+            return Err(cat(&[
+                b"The archive holds a CoD Xe mod for another game (",
+                game,
+                b"), not Modern Warfare 2.",
+            ]));
+        }
+        let name = &parts[leading - 1];
+        match found {
+            Some(seen) if seen != (leading, name) => {
+                return Err(b"The archive holds several CoD Xe mods; add each from an archive of its own.".to_vec());
+            }
+            _ => found = Some((leading, name)),
+        }
+    }
+    Ok(found.map(|(leading, name)| CodxeMod { base, leading, name: name.clone() }))
+}
+
+// Where `_codxe/` is in a CoD Xe archive's entries: at the top (0) or in the archive's one
+// folder (1), every other entry a loose file beside it. None for any other archive.
+fn codxe_base(entries: &[(usize, Vec<Vec<u8>>)]) -> Option<usize> {
+    let is_codxe = |parts: &[Vec<u8>], at: usize| parts.len() > at + 1 && parts[at].eq_ignore_ascii_case(b"_codxe");
+    (0..2).find(|&base| {
+        let wrapper = &entries[0].1[0];
+        entries.iter().any(|(_, parts)| is_codxe(parts, base))
+            && entries.iter().all(|(_, parts)| {
+                (base == 0 || parts[0] == *wrapper) && (is_codxe(parts, base) || parts.len() == base + 1)
+            })
+    })
+}
+
+// Where an entry of a CoD Xe archive leads to a mod's file, `_codxe/` at `base`: how many
+// names come before the file's path in the mod, and the game folder, for
+// `_codxe/games/<game>/mods/<name>/`.
+fn codxe_layout(parts: &[Vec<u8>], base: usize) -> Option<(usize, Option<&[u8]>)> {
+    let is = |at: usize, name: &[u8]| parts.get(base + at).is_some_and(|part| part.eq_ignore_ascii_case(name));
+    if !is(0, b"_codxe") {
+        None
+    } else if is(1, b"mods") && parts.len() > base + 3 {
+        Some((base + 3, None))
+    } else if is(1, b"games") && is(3, b"mods") && parts.len() > base + 5 {
+        Some((base + 5, Some(&parts[base + 2])))
+    } else {
+        None
+    }
 }
 
 /// The name a URL gives its file: its last name, decoded, without the query, the fragment or

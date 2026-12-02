@@ -709,8 +709,17 @@ changes cost, which is more on Windows than on Linux and more again with Memory
 Integrity on. They are counted and timed only in this mode.
 
 The launcher then writes `reports/mw2-report-<date>-<time>.txt`: the version,
-the system, processor, memory, whether Windows' Memory Integrity runs, whether
-a laptop is on its battery, graphics and displays, the game's own summary,
+the system, processor, memory, the memory modules the firmware lists (how many
+of its places are filled, each one's size, type, speed and place, which names the
+channel on most machines: built-in graphics read the system's memory, and one
+module where two could be halves what they can read; Windows hands the table to
+any program, and on Linux udev's record of it, `/run/udev/data/+dmi:id`, is
+readable where the table is root's), whether Windows' Memory Integrity runs, whether
+a laptop is on its battery, the power mode (Windows' best power efficiency,
+balanced or best performance, the power plan and the energy saver; on Linux the
+platform profile, the frequency governor and the energy preference; a laptop's
+power limit is set in its firmware, where no system call reads it), graphics and
+displays, the game's own summary,
 and the log. An issue is public, so the log first loses the player's name, IP
 addresses, the session keys of a `connect` line, account numbers, other
 players' names, and the game's and the home folder's paths; the log as the
@@ -756,9 +765,11 @@ the campaign's build with the launcher and the multiplayer's with the game
 alone (`--targets`). It then packages `mw2-sp` and
 `mw2-mp` with the README per platform,
 and drafts a GitHub Release. A third job builds the relay's image
-([relay.md](relay.md)) for amd64, pushes it to
-`ghcr.io/<owner>/mw2-relay:<tag>` with the workflow's own token, and adds the
-amd64 binary to the release. The registry makes a new package private: it is
+([relay.md](relay.md)) for amd64 and pushes it to
+`ghcr.io/<owner>/mw2-relay:<tag>` with the workflow's own token. The release's
+`mw2-tools-<tag>.zip` holds the relay and `map-port` for Linux and Windows, with
+`playlists.info`, the licence and their notices: the Linux relay is the image's
+static binary, the rest are built by the job of their system. The registry makes a new package private: it is
 made public once, in the package's settings on GitHub. The two executables come from a
 private repository named by the secret `ASSET_REPO`, read with
 `ASSET_REPO_TOKEN`, which holds `default.xex` and `default_mp.xex` at its root
@@ -815,7 +826,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `src/runtime/stutters.rs`, `pacing_trace.rs` | the stutter detector and the frame pacing timeline |
 | `src/runtime/report.rs` | `MW2_REPORT=1`: the driver's name and a run's performance summary, for a bug report; the GPU's own busy time comes from `src/runtime/gpu/vulkan/gpu_time.rs` |
 | `src/runtime/crash.rs`, `watchpoint.rs` | the fault handler, the write watchpoint |
-| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), mods' settings (`mods.rs`), the network version (`network_version.rs`, and Spec Ops' co-op's, `coop_version.rs`), and the security fixes ([security.md](security.md)) |
+| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), mods' settings (`mods.rs`), scripts and the functions they call (`mod_scripts.rs`, `script_functions.rs`, `bots.rs`, which follow CoD Xe: `NOTICE.md`), the network version (`network_version.rs`, and Spec Ops' co-op's, `coop_version.rs`), and the security fixes ([security.md](security.md)) |
 | `src/runtime/gpu/stream_capture.rs`, `src/runtime/gpu_replay.rs` | the GPU capture and its replay (diagnostics) |
 
 ### Tools

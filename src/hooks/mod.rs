@@ -66,6 +66,8 @@ mod map_name_command;
 mod migration_state_size;
 #[cfg(T_Com_Init)]
 mod mods;
+#[cfg(all(T_Scr_AddSourceBuffer, T_Hunk_AllocateTempMemoryHigh))]
+mod mod_scripts;
 #[cfg(all(T_ProtocolVersion, T_NET_OutOfBandPrint))]
 mod network_version;
 #[cfg(all(T_Session_Create, T_Session_Modify))]
@@ -94,6 +96,44 @@ mod render_size;
     T_STR_CorruptedFile
 ))]
 mod script_save_ids;
+// The functions a mod's scripts call, and the bots they drive (script_functions.rs, its
+// bots.rs): every entry of the title's table the two use.
+#[cfg(all(
+    T_Scr_GetFunction,
+    T_Scr_GetMethod,
+    T_Scr_RegisterFunction,
+    T_Scr_ShutdownSystem,
+    T_Scr_GetNumParam,
+    T_Scr_GetString,
+    T_Scr_GetInt,
+    T_Scr_GetFloat,
+    T_Scr_AddInt,
+    T_Scr_AddString,
+    T_Scr_AddUndefined,
+    T_Scr_AddEntity,
+    T_Scr_Error,
+    T_Scr_ParamError,
+    T_GetPlayerEntity,
+    T_Com_Printf,
+    T_STR_PercentS,
+    T_DATA_FreeCode,
+    T_DATA_FreeCodeEnd,
+    T_SV_AddTestClient,
+    T_SV_BotUserMove,
+    T_SV_CheckCommandTime,
+    T_SV_IsClientBot,
+    T_SV_CalcPings,
+    T_SV_UserinfoChanged,
+    T_RET_ActivateHold_IsBot,
+    T_G_SelectWeaponIndex,
+    T_Info_SetValueForKey,
+    T_BG_GetWeaponCompleteDef,
+    T_BG_GetNumWeapons,
+    T_BG_PlayerHasWeapon,
+    T_DATA_Entities,
+    T_DATA_ServerStatic
+))]
+mod script_functions;
 #[cfg(T_D3D_InitPixelShader)]
 mod shader_preload;
 #[cfg(all(

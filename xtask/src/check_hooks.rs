@@ -15,8 +15,8 @@ use std::process::Command;
 const EXPECTED: [(&str, &str, bool, usize); 6] = [
     ("sp", "tu6", true, 33),
     ("sp", "tu6", false, 29),
-    ("mp", "tu6", true, 63),
-    ("mp", "tu6", false, 56),
+    ("mp", "tu6", true, 71),
+    ("mp", "tu6", false, 64),
     ("sp", "tu0", true, 19),
     ("mp", "tu0", true, 19),
 ];
