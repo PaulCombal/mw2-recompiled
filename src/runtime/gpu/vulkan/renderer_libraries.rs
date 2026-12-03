@@ -211,6 +211,53 @@ static P: Preparing = Preparing { state: Mutex::new(PrepState::new()), work: Con
 struct OptimiseJob {
     key: PipelineKey,
     libraries: [vk::Pipeline; 4],
+    // Whether each shader's library came out of the pipeline cache, for LAST_LINK.
+    cached: [i8; 2],
+}
+
+// MW2_REPORT: the optimised link being made, or the last one made, for a fault to name
+// (crash.rs): a driver that faults in its link-time optimisation has faulted on one of
+// these. Written by the optimiser alone, read by a fault handler on any thread: atomics.
+struct LastLink {
+    number: AtomicU64,
+    vertex: AtomicU64,
+    pixel: AtomicU64,
+    cached: AtomicU32,
+    unfinished: AtomicBool,
+}
+
+static LAST_LINK: LastLink = LastLink {
+    number: AtomicU64::new(0),
+    vertex: AtomicU64::new(0),
+    pixel: AtomicU64::new(0),
+    cached: AtomicU32::new(0),
+    unfinished: AtomicBool::new(false),
+};
+
+/// The optimised link a fault reports: its number in the run, from 1, the two shaders'
+/// hashes, whether each one's library came out of the pipeline cache (1), was compiled in
+/// this run (0) or the driver did not say (-1), and whether the link had not returned.
+/// None when none was made, or MW2_REPORT is off.
+pub struct OptimisedLink {
+    pub number: u64,
+    pub vertex: u64,
+    pub pixel: u64,
+    pub cached: [i8; 2],
+    pub unfinished: bool,
+}
+
+pub fn last_optimised_link() -> Option<OptimisedLink> {
+    let number = LAST_LINK.number.load(Ordering::Acquire);
+    (number != 0).then(|| {
+        let cached = LAST_LINK.cached.load(Ordering::Relaxed);
+        OptimisedLink {
+            number,
+            vertex: LAST_LINK.vertex.load(Ordering::Relaxed),
+            pixel: LAST_LINK.pixel.load(Ordering::Relaxed),
+            cached: [cached as u8 as i8, (cached >> 8) as u8 as i8],
+            unfinished: LAST_LINK.unfinished.load(Ordering::Relaxed),
+        }
+    })
 }
 
 // The optimised links, made on a thread of their own and taken up by the consumer between
@@ -326,7 +373,19 @@ fn optimise(vk: VkRef) {
         }
         let Some(job) = o.jobs.pop_front() else { continue };
         drop(o);
+        let reporting = report::on();
+        if reporting {
+            LAST_LINK.vertex.store(job.key.vertex_shader, Ordering::Relaxed);
+            LAST_LINK.pixel.store(job.key.pixel_shader, Ordering::Relaxed);
+            let cached = u32::from(job.cached[0] as u8) | u32::from(job.cached[1] as u8) << 8;
+            LAST_LINK.cached.store(cached, Ordering::Relaxed);
+            LAST_LINK.unfinished.store(true, Ordering::Relaxed);
+            LAST_LINK.number.fetch_add(1, Ordering::Release);
+        }
         let optimised = link(vk, &job.libraries, true);
+        if reporting {
+            LAST_LINK.unfinished.store(false, Ordering::Release);
+        }
         o = lock(&O.state);
         if optimised != vk::Pipeline::null() {
             o.finished.push((job.key, optimised));
@@ -342,13 +401,13 @@ fn optimise(vk: VkRef) {
 ///
 /// Once the module and library are made, nothing reads the SPIR-V or the microcode again
 /// but the shader cache's write: the SPIR-V goes with the build's translation, and the
-/// microcode is kept only under MW2_SHADER_CACHE. Nor is the module read once its library
-/// exists -- pipelines are linked from the library, and the library keeps what an
-/// optimised link needs (RETAIN_LINK_TIME_OPTIMIZATION_INFO) -- so it is destroyed here
-/// and left null, and `usable` says whether one was made. A shader without a library, on a
-/// device without pipeline libraries or one whose library the driver refused, keeps its
-/// module for the whole pipelines built from it; its partner in such a pipeline, if that
-/// has a library, has its module made again for the build (remake_module).
+/// microcode is kept only under MW2_SHADER_CACHE. The module is kept as long as the shader:
+/// the library keeps what an optimised link needs (RETAIN_LINK_TIME_OPTIMIZATION_INFO), and
+/// Vulkan lets a module go once its library exists, but AMD's Windows driver faults in the
+/// optimised link of libraries whose modules are gone, reading 0x130, where the C++
+/// renderer, which kept every module, did not; and a shader whose partner has no library
+/// is built whole from the two modules (new_pipeline). `usable` says whether a module was
+/// made.
 pub fn build_shader(vk: &Vk, pixel: bool, code: &[u32], scaled: bool, depth_format: vk::Format) -> Shader {
     let mut built = build(pixel, code, scaled, depth_format);
     #[cfg(feature = "diagnostics")]
@@ -373,13 +432,6 @@ pub fn build_shader(vk: &Vk, pixel: bool, code: &[u32], scaled: bool, depth_form
         trace::register(trace::Kind::Module, built.module.as_raw(), &format!("M{hash:016x}"));
     }
     let usable = built.module != vk::ShaderModule::null();
-    if usable && built.library != vk::Pipeline::null() {
-        // SAFETY: made by this build and handed to nothing but the library's creation, which
-        // has returned: no pipeline is still being made from it, and nothing records with a
-        // module.
-        unsafe { vk.destroy_shader_module(built.module) };
-        built.module = vk::ShaderModule::null();
-    }
     Shader {
         hash: 0,
         ok: built.translation.ok,
@@ -389,34 +441,10 @@ pub fn build_shader(vk: &Vk, pixel: bool, code: &[u32], scaled: bool, depth_form
         module: built.module,
         usable,
         library: built.library,
+        from_cache: built.from_cache.clamp(-1, 1) as i8,
         pixel,
         code: if shader_cache_path().is_some() { code.to_vec() } else { Vec::new() },
     }
-}
-
-/// The module of a shader whose own build_shader destroyed once its library existed, made
-/// again from its microcode for a whole pipeline: the pair of that shader and one whose
-/// library the driver refused cannot be linked, and is built whole from the two
-/// (renderer_pipelines.rs's new_pipeline). Made by the same shared build, so the module is
-/// the one destroyed; the library the build makes with it again (from the pipeline cache)
-/// is destroyed here. Null if the build made no module this time.
-/// The caller destroys the module once the pipeline is built.
-pub fn remake_module(vk: &Vk, pixel: bool, code: &[u32], scaled: bool, depth_format: vk::Format) -> vk::ShaderModule {
-    let built = build(pixel, code, scaled, depth_format);
-    #[cfg(feature = "diagnostics")]
-    {
-        if trace::on() {
-            let hash = shader_hash(code);
-            trace::register(trace::Kind::Pipeline, built.library.as_raw(), &format!("L{hash:016x}"));
-            trace::register(trace::Kind::Module, built.module.as_raw(), &format!("M{hash:016x}"));
-        }
-        trace::counts().remade_modules.fetch_add(1, Ordering::Relaxed);
-    }
-    if built.library != vk::Pipeline::null() {
-        // SAFETY: made by this Build and handed to nothing.
-        unsafe { vk.destroy_pipeline(built.library) };
-    }
-    built.module
 }
 
 /// A shader compiled since the title loaded it, moved out; waits for one still compiling.
@@ -565,6 +593,7 @@ impl Pipelines {
         key: &PipelineKey,
         vertex: vk::Pipeline,
         pixel: vk::Pipeline,
+        cached: [i8; 2],
     ) -> vk::Pipeline {
         let input = self.input_library(key.topology);
         let output = self.output_library(key);
@@ -579,7 +608,7 @@ impl Pipelines {
         self.pipelines_linked += 1;
         let mut o = lock(&O.state);
         if o.running {
-            o.jobs.push_back(OptimiseJob { key: *key, libraries });
+            o.jobs.push_back(OptimiseJob { key: *key, libraries, cached });
             O.work.notify_one();
         }
         linked

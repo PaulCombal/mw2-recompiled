@@ -278,10 +278,8 @@ impl PipelineState {
 /// reads (its metadata; whether it worked, and why not, with its SPIR-V's length), the
 /// module and, where the device has pipeline libraries, the shader compiled
 /// on its own as its stage's library (renderer_libraries.rs); null on a device without
-/// them. The module is kept only where there is no library: once the library exists it is
-/// destroyed (build_shader), so `usable`, not the module, says whether the shader was
-/// compiled, and a whole pipeline with a partner without a
-/// library makes it again (new_pipeline). `code` is the microcode, kept only under
+/// them. The module is kept as long as the shader, library or not (build_shader says why);
+/// `usable` says whether the shader was compiled. `code` is the microcode, kept only under
 /// MW2_SHADER_CACHE so that the shader cache can be written, and empty without one
 /// (build_shader); the SPIR-V is never kept.
 pub struct Shader {
@@ -293,6 +291,9 @@ pub struct Shader {
     pub module: vk::ShaderModule,
     pub usable: bool,
     pub library: vk::Pipeline,
+    /// The library out of the pipeline cache (1), compiled in this run (0), or the driver
+    /// did not say (-1).
+    pub from_cache: i8,
     pub pixel: bool,
     pub code: Vec<u32>,
 }
@@ -626,9 +627,7 @@ impl Pipelines {
 
     /// The pipeline for `key` drawn with the shaders at `vertex` and `pixel`; null if it
     /// could not be made (remembered, so it fails once). `made` says whether this call
-    /// built it. `code` is the two shaders' microcode (vertex, pixel), read only to make a
-    /// module again (new_pipeline); empty where the shader keeps its own. The fast links
-    /// an optimised one replaces here go to `retire`.
+    /// built it. The fast links an optimised one replaces here go to `retire`.
     #[inline]
     #[allow(clippy::too_many_arguments, reason = "EnsurePipeline's, and where its take puts what it replaces")]
     pub fn ensure_pipeline(
@@ -637,7 +636,6 @@ impl Pipelines {
         key: &PipelineKey,
         vertex: u32,
         pixel: u32,
-        code: [&[u32]; 2],
         retire: &mut Retiring,
         made: Option<&mut bool>,
     ) -> vk::Pipeline {
@@ -654,12 +652,12 @@ impl Pipelines {
         if let Some(made) = made {
             *made = true;
         }
-        self.new_pipeline(vk, key, vertex, pixel, code)
+        self.new_pipeline(vk, key, vertex, pixel)
     }
 
     #[cold]
     #[inline(never)]
-    fn new_pipeline(&mut self, vk: &Vk, key: &PipelineKey, vertex: u32, pixel: u32, code: [&[u32]; 2]) -> vk::Pipeline {
+    fn new_pipeline(&mut self, vk: &Vk, key: &PipelineKey, vertex: u32, pixel: u32) -> vk::Pipeline {
         let start = libraries::time::steady();
         let timed = Timed::start();
         // Linked from the two shaders' libraries, compiled when the title loaded them, in
@@ -667,39 +665,17 @@ impl Pipelines {
         // cannot.
         let (vertex_library, pixel_library) = (self.shader(vertex).library, self.shader(pixel).library);
         let built = if vertex_library != vk::Pipeline::null() && pixel_library != vk::Pipeline::null() {
-            self.link_pipeline(vk, key, vertex_library, pixel_library)
+            let cached = [self.shader(vertex).from_cache, self.shader(pixel).from_cache];
+            self.link_pipeline(vk, key, vertex_library, pixel_library, cached)
         } else {
-            // Whole, from the two modules. One shader may have its library, its module
-            // destroyed (build_shader), where the other's library the driver refused: that
-            // module is made again for this build from the microcode and destroyed after it,
-            // so the pair is built whole.
-            let mut modules = [vk::ShaderModule::null(); 2];
-            let mut remade = [false; 2];
-            for (side, index) in [vertex, pixel].into_iter().enumerate() {
-                let shader = self.shader(index);
-                modules[side] = shader.module;
-                if shader.module == vk::ShaderModule::null() {
-                    let words = if shader.code.is_empty() { code[side] } else { &shader.code };
-                    if !words.is_empty() {
-                        // Its own stage, as built: a key may pair two shaders in either slot.
-                        modules[side] =
-                            libraries::remake_module(vk, shader.pixel, words, self.scaled, self.depth_format);
-                        remade[side] = true;
-                    }
-                }
-            }
-            let built = if modules.contains(&vk::ShaderModule::null()) {
+            // Whole, from the two modules, which every shader keeps (build_shader): on a
+            // device without libraries, or where the driver refused one of the two.
+            let modules = [self.shader(vertex).module, self.shader(pixel).module];
+            if modules.contains(&vk::ShaderModule::null()) {
                 vk::Pipeline::null()
             } else {
                 build_pipeline(vk, key, modules[0], modules[1])
-            };
-            for side in 0..2 {
-                if remade[side] && modules[side] != vk::ShaderModule::null() {
-                    // SAFETY: made above for this build alone, which has returned.
-                    unsafe { vk.destroy_shader_module(modules[side]) };
-                }
             }
-            built
         };
         let took = libraries::time::steady().wrapping_sub(start) / 1000;
         self.compile_microseconds = self.compile_microseconds.wrapping_add(took);
@@ -965,7 +941,7 @@ impl Pipelines {
                 samples: want.samples,
             };
             // The shaders keep their microcode here (MW2_SHADER_CACHE).
-            if self.ensure_pipeline(vk, &key, vertex, pixel, [&[], &[]], retire, None) != vk::Pipeline::null() {
+            if self.ensure_pipeline(vk, &key, vertex, pixel, retire, None) != vk::Pipeline::null() {
                 self.prewarmed += 1;
             }
             // Kept, so the cache written at shutdown is the union of this run and earlier

@@ -17,7 +17,6 @@ pub mod clock;
 mod cpu_level;
 pub mod crash;
 mod exports;
-#[cfg(not(windows))]
 mod fault_text;
 pub mod guest_memory;
 // The GPU: the command processor, the renderer and the texture cache.

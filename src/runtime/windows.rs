@@ -108,6 +108,7 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> Module;
     pub fn GetModuleHandleA(name: *const c_char) -> Module;
     pub fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut Module) -> c_int;
+    pub fn GetModuleFileNameA(module: Module, name: *mut c_char, size: u32) -> u32;
     pub fn GetProcAddress(module: Module, name: *const c_char) -> *mut c_void;
     pub fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Module;
     pub fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protection: u32) -> *mut c_void;

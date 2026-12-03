@@ -36,13 +36,62 @@ fn keep_name(name: &CStr) -> *const c_char {
 }
 
 /// The label this thread registered.
-#[cfg_attr(
-    not(T_DB_MissingAsset),
-    allow(dead_code, reason = "engine_log.rs's missing-asset line (the campaign's) and the diagnostics' alone")
-)]
 pub fn current_thread_name() -> Option<&'static CStr> {
     let name = NAME.get();
     (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) })
+}
+
+// Which thread a fault is on, and under MW2_REPORT the pipeline optimiser's last link: a
+// driver that faults in a link's optimisation names neither. A fault handler's: no lock,
+// no allocation.
+fn which_thread() -> (&'static str, &'static str) {
+    match current_thread_name().and_then(|name| name.to_str().ok()) {
+        Some(name) => ("the thread ", name),
+        None if platform::is_main_thread() => ("the main thread", ""),
+        None => ("a thread the runtime did not start or name (a driver's or the system's)", ""),
+    }
+}
+
+fn whence(cached: i8) -> &'static str {
+    match cached {
+        1 => "out of the pipeline cache",
+        0 => "compiled in this run",
+        _ => "the driver did not say whence",
+    }
+}
+
+// A line as the handler's other lines go: on Linux straight to the descriptor, past the C
+// library's lock; on Windows through the C library's stream, which MW2_LOG_FILE moved.
+macro_rules! fault_line {
+    ($($text:tt)*) => {{
+        let mut line = crate::runtime::fault_text::Line::new();
+        let _ = std::fmt::Write::write_fmt(&mut line, format_args!($($text)*));
+        #[cfg(unix)]
+        line.send();
+        #[cfg(windows)]
+        platform::print_bytes(line.bytes());
+    }};
+}
+
+fn say_where_the_fault_is() {
+    use crate::runtime::gpu::vulkan::renderer_libraries::last_optimised_link;
+    let (thread, name) = which_thread();
+    if name.is_empty() {
+        fault_line!("[E] on {thread}\n");
+    } else {
+        fault_line!("[E] on {thread}\"{name}\"\n");
+    }
+    if let Some(link) = last_optimised_link() {
+        fault_line!(
+            "[E] pipeline optimiser: optimised link {} {}: vertex shader {:016X} {}, pixel shader {:016X} {}\n",
+            link.number,
+            if link.unfinished { "not returned" } else { "returned" },
+            link.vertex,
+            whence(link.cached[0]),
+            link.pixel,
+            whence(link.cached[1])
+        );
+    }
 }
 
 // The system's name as well, so a profiler or /proc tells the threads apart. Not the
@@ -211,6 +260,7 @@ mod system {
             say!("[E] -> a guest trap instruction: an assert inside the title fired\n");
         }
         explain_address(guest_memory::base(), address);
+        say_where_the_fault_is();
         dump_backtrace("fault backtrace");
         bridge::on_fault();
         unsafe { _exit(3) }
@@ -440,6 +490,7 @@ mod system {
         let Some(name) = describe(record.code) else { return EXCEPTION_CONTINUE_SEARCH };
 
         platform::print_line(&format_text!("\n[E] ---- guest fault: %s at %p ----", name, record.address.cast_const()));
+        platform::print_code_place(c"[E] in ", record.address.cast_const());
         if record.code == EXCEPTION_BREAKPOINT {
             platform::print_line(c"[E] -> a guest trap instruction: an assert inside the title fired");
         }
@@ -455,6 +506,7 @@ mod system {
                 ));
             }
         }
+        say_where_the_fault_is();
         platform::print_backtrace(c"fault backtrace");
         bridge::on_fault();
         unsafe { TerminateProcess(GetCurrentProcess(), 3) };

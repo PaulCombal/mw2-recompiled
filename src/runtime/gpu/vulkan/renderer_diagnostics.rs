@@ -1309,11 +1309,7 @@ pub fn report() {
         let forced = super::trace::counts();
         let load = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         if super::trace::refused_libraries() != 0 {
-            log_info!(
-                "renderer: MW2_FORCE_REFUSED_LIBRARIES: %llu libraries refused, %llu modules made again for a whole pipeline",
-                load(&forced.refused_libraries),
-                load(&forced.remade_modules)
-            );
+            log_info!("renderer: MW2_FORCE_REFUSED_LIBRARIES: %llu libraries refused", load(&forced.refused_libraries));
         }
     }
     report_capture();

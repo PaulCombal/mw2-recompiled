@@ -1179,15 +1179,8 @@ mod path {
             let mut new_pipeline = false;
             let built = {
                 let from = if timing { clock::nanoseconds() } else { 0 };
-                let built = pipelines.ensure_pipeline(
-                    vk,
-                    &key,
-                    vertex,
-                    pixel,
-                    [call.vertex_code, call.pixel_code],
-                    &mut core.retiring,
-                    Some(&mut new_pipeline),
-                );
+                let built =
+                    pipelines.ensure_pipeline(vk, &key, vertex, pixel, &mut core.retiring, Some(&mut new_pipeline));
                 if timing {
                     core.times.pipeline = core.times.pipeline.wrapping_add(since(true, from));
                 }

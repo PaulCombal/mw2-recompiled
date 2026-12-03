@@ -183,8 +183,8 @@ in its source, not tried here); a recompiled image cannot take that, and it is n
 
 Bot Warfare ([ineedbots/iw4_bot_warfare](https://github.com/ineedbots/iw4_bot_warfare),
 its CoD Xe build) is a folder of scripts, waypoints and names, `_codxe/mods/bot_warfare/`
-in its zip; the launcher's ADD FROM FILE and `--add-mod` take a zip laid out so, its one
-folder in `_codxe/mods/` the mod (`launcher/src/mods.rs`, `codxe_mod`), or the folder is
+in its zip, `mods/bot_warfare/` from 2.5.0; the launcher's ADD FROM FILE and `--add-mod`
+take a zip laid out either way, its one folder in `_codxe/mods/` or `mods/` the mod (`launcher/src/mods.rs`, `codxe_mod`), or the folder is
 copied into `mods/`. Its `maps/mp/gametypes/_callbacksetup.gsc` starts its own scripts
 with each game. Its settings are dvars, which `mp.cfg` sets:
 
@@ -214,7 +214,8 @@ Xbox build is one. Its multiplayer build for title update 6 is the executable th
 its addresses are this one's, and a mod made for it is made for the same scripts. What carries over:
 
 - the folder: a mod's files at the game's paths, `maps/`, `scripts/`, `scriptdata/`; in `mods/`
-  here, `_codxe/mods/<name>/` or `_codxe/games/iw4/mods/<name>/` there ([Scripts](#scripts));
+  here, `_codxe/mods/<name>/` or `_codxe/games/iw4/mods/<name>/` there ([Scripts](#scripts)),
+  `mods/<name>/` in a zip made to be unpacked into `_codxe/`;
 - its zip, as the launcher adds it ([The launcher](#the-launcher)), and its `mod.arena`, which
   MODS shows for a mod with no `mod.toml`;
 - its scripts, loose `.gsc` files that stand in for the title's or add to them;
@@ -390,12 +391,14 @@ nothing half written:
   files the mod stands in for; otherwise the archive's name does (the file's, or the last
   name of the address, `%XX` decoded, without `.zip`);
 - a CoD Xe mod's archive, everything in `_codxe/` and one folder in `_codxe/mods/` (Bot Warfare's
-  Xbox build) or in `_codxe/games/iw4/mods/` (CoD Xe's documentation now), `_codxe/` at the
+  Xbox build to 2.4.0) or in `_codxe/games/iw4/mods/` (CoD Xe's documentation now), or
+  everything in `mods/` and one folder in it (Bot Warfare's from 2.5.0, to be unpacked into
+  `_codxe/`), `_codxe/` or `mods/` at the
   archive's top or in its one folder with loose files beside it (a readme), is that folder,
   named after it; the rest of `_codxe/` (its `codxe.json`) and the loose files are left out, an archive holding several such
   mods is refused, and so is one of another game's, `_codxe/games/iw3/` for one (`codxe_mod`;
-  measured with Bot Warfare's `iw4bw-2.4.0-xenon.zip`, the folder added the archive's file for
-  file, and with made-up archives of the other three kinds);
+  measured with Bot Warfare's `iw4bw-2.4.0-xenon.zip` and `iw4bw-2.6.0-xenon.zip`, the folder
+  added the archive's file for file, and with made-up archives of the other three kinds);
 - the name keeps letters, digits, `-`, `_` and `.`, the rest made one `_`, as `MW2_MODS` can carry
   it;
 - an archive with an entry that would land outside the folder (`..`, an absolute path, a drive) is

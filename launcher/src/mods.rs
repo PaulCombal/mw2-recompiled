@@ -377,14 +377,15 @@ pub fn add_zip(
 
 /// A mod made for CoD Xe zipped as a 360's or Xenia's game folder has it: `_codxe/mods/<name>/`
 /// beside `_codxe/codxe.json`, which names the mod CoD Xe plays, or, as its documentation now
-/// lays it out, `_codxe/games/iw4/mods/<name>/` (docs/mods.md, Scripts); `_codxe/` at the
-/// archive's top or in its one folder (a repository's archive), loose files beside it (a
-/// readme, a licence) left out. That folder is the mod, laid out as one here is: how many
+/// lays it out, `_codxe/games/iw4/mods/<name>/` (docs/mods.md, Scripts), or as the folder
+/// to unpack into `_codxe/` has it, `mods/<name>/` (Bot Warfare's from 2.5.0); `_codxe/` or
+/// that `mods/` at the archive's top or in its one folder (a repository's archive), loose
+/// files beside it (a readme, a licence) left out. That folder is the mod, laid out as one here is: how many
 /// names lead to its files in each entry, and its name; the rest of `_codxe/` is CoD Xe's.
 /// None for an archive not laid out so; an error for one holding several mods, or another
 /// game's.
 struct CodxeMod {
-    base: usize,    // where `_codxe/` is
+    base: usize,    // where `_codxe/` or `mods/` is
     leading: usize, // how many names come before a file's path in the mod
     name: Vec<u8>,
 }
@@ -414,10 +415,13 @@ fn codxe_mod(entries: &[(usize, Vec<Vec<u8>>)]) -> Result<Option<CodxeMod>, Vec<
     Ok(found.map(|(leading, name)| CodxeMod { base, leading, name: name.clone() }))
 }
 
-// Where `_codxe/` is in a CoD Xe archive's entries: at the top (0) or in the archive's one
-// folder (1), every other entry a loose file beside it. None for any other archive.
+// Where `_codxe/` or `mods/` is in a CoD Xe archive's entries: at the top (0) or in the
+// archive's one folder (1), every other entry a loose file beside it. None for any other
+// archive.
 fn codxe_base(entries: &[(usize, Vec<Vec<u8>>)]) -> Option<usize> {
-    let is_codxe = |parts: &[Vec<u8>], at: usize| parts.len() > at + 1 && parts[at].eq_ignore_ascii_case(b"_codxe");
+    let is_codxe = |parts: &[Vec<u8>], at: usize| {
+        parts.len() > at + 1 && (parts[at].eq_ignore_ascii_case(b"_codxe") || parts[at].eq_ignore_ascii_case(b"mods"))
+    };
     (0..2).find(|&base| {
         let wrapper = &entries[0].1[0];
         entries.iter().any(|(_, parts)| is_codxe(parts, base))
@@ -427,12 +431,14 @@ fn codxe_base(entries: &[(usize, Vec<Vec<u8>>)]) -> Option<usize> {
     })
 }
 
-// Where an entry of a CoD Xe archive leads to a mod's file, `_codxe/` at `base`: how many
-// names come before the file's path in the mod, and the game folder, for
+// Where an entry of a CoD Xe archive leads to a mod's file, `_codxe/` or `mods/` at `base`:
+// how many names come before the file's path in the mod, and the game folder, for
 // `_codxe/games/<game>/mods/<name>/`.
 fn codxe_layout(parts: &[Vec<u8>], base: usize) -> Option<(usize, Option<&[u8]>)> {
     let is = |at: usize, name: &[u8]| parts.get(base + at).is_some_and(|part| part.eq_ignore_ascii_case(name));
-    if !is(0, b"_codxe") {
+    if is(0, b"mods") {
+        (parts.len() > base + 2).then_some((base + 2, None))
+    } else if !is(0, b"_codxe") {
         None
     } else if is(1, b"mods") && parts.len() > base + 3 {
         Some((base + 3, None))

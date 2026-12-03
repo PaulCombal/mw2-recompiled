@@ -64,6 +64,17 @@ pub fn print_line(text: &CStr) {
     }
 }
 
+/// Bytes to stderr as they stand, through the C library's stream: a Windows fault
+/// handler's, which allocates nothing.
+#[cfg(windows)]
+pub fn print_bytes(bytes: &[u8]) {
+    let stream = standard_error();
+    unsafe {
+        fprintf(stream, c"%.*s".as_ptr(), bytes.len() as c_int, bytes.as_ptr());
+        fflush(stream);
+    }
+}
+
 // The C library's stderr, which MW2_LOG_FILE moved, and printf.
 unsafe extern "C" {
     fn fprintf(stream: *mut c_void, format: *const c_char, ...) -> c_int;
@@ -439,23 +450,45 @@ mod system {
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
     }
 
+    /// A line of `prefix` and where `address` is: its offset in the executable or in the
+    /// module holding it, named by its file name alone, since its folder can name the
+    /// player; the bare address in no module. No allocation: a fault handler's.
+    pub fn print_code_place(prefix: &CStr, address: *const c_void) {
+        let err = stream(2);
+        let mut owner = ptr::null_mut();
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // A null name is the executable's to GetModuleHandleExW, and a backtrace can end in
+        // null frames (Wine's does).
+        if address.is_null() || unsafe { GetModuleHandleExW(flags, address.cast(), &mut owner) } == 0 || owner.is_null()
+        {
+            unsafe { fprintf(err, c"%s%p\n".as_ptr(), prefix.as_ptr(), address) };
+            return;
+        }
+        let offset = (address as u64).wrapping_sub(owner as u64);
+        if owner == unsafe { GetModuleHandleW(ptr::null()) } {
+            unsafe { fprintf(err, c"%sexe+0x%llx\n".as_ptr(), prefix.as_ptr(), offset) };
+            return;
+        }
+        let mut path = [0 as c_char; 520];
+        let length = unsafe { GetModuleFileNameA(owner, path.as_mut_ptr(), path.len() as u32) } as usize;
+        if length == 0 || length >= path.len() {
+            unsafe { fprintf(err, c"%s%p\n".as_ptr(), prefix.as_ptr(), address) };
+            return;
+        }
+        let name = path[..length].iter().rposition(|&c| c as u8 == b'\\' || c as u8 == b'/').map_or(0, |at| at + 1);
+        unsafe { fprintf(err, c"%s%s+0x%llx\n".as_ptr(), prefix.as_ptr(), path[name..].as_ptr(), offset) };
+    }
+
     // No symbols without a PDB: each frame as its offset in the executable, which
-    // `llvm-symbolizer --obj=mw2.exe` turns back into a name on the build machine.
+    // `llvm-symbolizer --obj=mw2.exe` turns back into a name on the build machine, or in
+    // the module it is in, a graphics driver's DLL say.
     pub fn print_backtrace(why: &CStr) {
         let mut frames = [ptr::null_mut::<c_void>(); 64];
         let n = unsafe { RtlCaptureStackBackTrace(0, 64, frames.as_mut_ptr(), ptr::null_mut()) };
-        let module = unsafe { GetModuleHandleW(ptr::null()) };
         let err = stream(2);
         unsafe { fprintf(err, c"\n[E] ---- %s (%u frames) ----\n".as_ptr(), why.as_ptr(), u32::from(n)) };
         for &frame in &frames[..usize::from(n)] {
-            let mut owner = ptr::null_mut();
-            let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-            unsafe { GetModuleHandleExW(flags, frame.cast(), &mut owner) };
-            if owner == module {
-                unsafe { fprintf(err, c"[E]   exe+0x%llx\n".as_ptr(), (frame as u64).wrapping_sub(module as u64)) };
-            } else {
-                unsafe { fprintf(err, c"[E]   %p\n".as_ptr(), frame) };
-            }
+            print_code_place(c"[E]   ", frame);
         }
         unsafe {
             fprintf(err, c"[E] --------------------------------\n".as_ptr());

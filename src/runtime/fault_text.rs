@@ -1,10 +1,13 @@
 // A line of text from a signal handler: it is made on the stack and goes straight to
 // the descriptor stderr is, with neither the C library's lock nor its buffers, which
-// the thread the handler interrupted may hold.
+// the thread the handler interrupted may hold. Windows' handler hands its bytes to the
+// C library's stream instead (platform::print_bytes).
 
+#[cfg(unix)]
 use std::ffi::{c_int, c_void};
 use std::fmt;
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn write(file: c_int, bytes: *const c_void, size: usize) -> isize;
 }
@@ -26,6 +29,12 @@ impl Line {
         self.used += room;
     }
 
+    #[cfg(windows)]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.used]
+    }
+
+    #[cfg(unix)]
     pub fn send(&self) {
         unsafe { write(2, self.bytes.as_ptr().cast(), self.used) };
     }

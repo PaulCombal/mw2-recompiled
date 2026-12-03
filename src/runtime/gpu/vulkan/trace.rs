@@ -63,10 +63,9 @@ pub fn refused_libraries() -> u8 {
 /// Counted where a forced path is taken, for the report.
 pub struct ForcedCounts {
     pub refused_libraries: AtomicU64,
-    pub remade_modules: AtomicU64,
 }
 
-static COUNTS: ForcedCounts = ForcedCounts { refused_libraries: AtomicU64::new(0), remade_modules: AtomicU64::new(0) };
+static COUNTS: ForcedCounts = ForcedCounts { refused_libraries: AtomicU64::new(0) };
 
 pub fn counts() -> &'static ForcedCounts {
     &COUNTS
