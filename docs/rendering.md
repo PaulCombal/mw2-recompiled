@@ -164,6 +164,12 @@ read back, which its tracked use stands for.
   - In depth-only mode, the rectangles are not drawn. `clear_aliased_depth` zeroes
     every depth target at or above their base tile. This happens before any
     target is sized, because the scissor is at its 8192 reset value.
+  - The images are cleared whole, after one barrier for all of them. The clear is
+    a transfer clear, except on AMD's own driver (Windows and AMDVLK, by the
+    driver ID), where it is a rendering instance over the whole image whose load
+    clears depth and stencil. That driver's transfer clear writes every byte of
+    a depth image, where RADV's only resets its metadata. A clear of part of the
+    image is no option: RADV then writes every byte too.
   - In colour+depth mode, each half is drawn into the colour surface with the
     lowest sample count at that tile and format whose `pitch << samples` spans
     the same row.

@@ -533,6 +533,9 @@ pub struct TargetSettings {
     pub max_target_width: u32,
     /// The device whose formats' features format_support.rs's decisions read.
     pub physical: vk::PhysicalDevice,
+    /// The EDRAM clear's whole depth clears in a pass, not by transfer
+    /// (clear_depth_in_pass; renderer.rs decides by the driver).
+    pub depth_clear_in_pass: bool,
 }
 
 // The last target ensure answered for colour and for depth: a draw asks for both, and the
@@ -637,6 +640,62 @@ pub unsafe fn begin_pass(
     // SAFETY: the caller's.
     unsafe { c.vk.cmd_begin_rendering(c.into, &info) };
     super::renderer_draw::PLACED_ROWS.store(rows, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Clears the whole of a depth image, depth and stencil, as a rendering instance's load:
+/// the path every driver clears by its compression's metadata alone, where AMD's Windows
+/// driver writes every byte for a transfer clear (vkCmdClearDepthStencilImage) of the
+/// same image, 85 MB a frame for the EDRAM clear's four images (docs/performance.md).
+///
+/// # Safety
+/// The recorder's, on its command buffer, outside a rendering instance; the image of
+/// `depth` is in DEPTH_STENCIL_ATTACHMENT_OPTIMAL and `extent` is all of it.
+unsafe fn clear_depth_in_pass(c: &recorder::Context, depth: vk::ImageView, extent: vk::Extent2D, value: vk::ClearDepthStencilValue) {
+    let attachment = vk::RenderingAttachmentInfo {
+        image_view: depth,
+        image_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        load_op: vk::AttachmentLoadOp::CLEAR,
+        store_op: vk::AttachmentStoreOp::STORE,
+        clear_value: vk::ClearValue { depth_stencil: value },
+        ..Default::default()
+    };
+    let info = vk::RenderingInfo {
+        render_area: vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent },
+        layer_count: 1,
+        p_depth_attachment: &attachment,
+        p_stencil_attachment: &attachment,
+        ..Default::default()
+    };
+    // SAFETY: the caller's.
+    unsafe {
+        c.vk.cmd_begin_rendering(c.into, &info);
+        c.vk.cmd_end_rendering(c.into);
+    }
+}
+
+/// Whether the EDRAM clear's whole depth clears are made in a pass (clear_depth_in_pass)
+/// or by transfer: as the driver decided (`in_pass`), but MW2_DEPTH_CLEAR=pass or
+/// transfer (diagnostics) for either, and MW2_DEPTH_CLEAR=alternate takes turns every 600
+/// frames, to time both in one run (MW2_TIME_PASSES names each).
+fn clear_depth_by_pass(frames: u64, in_pass: bool) -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let mode = *MODE.get_or_init(|| match crate::env::text(c"MW2_DEPTH_CLEAR").map(CStr::to_bytes) {
+            Some(b"pass") => 1,
+            Some(b"transfer") => 2,
+            Some(b"alternate") => 3,
+            _ => 0,
+        });
+        match mode {
+            1 => return true,
+            2 => return false,
+            3 => return (frames / 600) % 2 == 0,
+            _ => {}
+        }
+    }
+    let _ = frames;
+    in_pass
 }
 
 impl Targets {
@@ -976,7 +1035,9 @@ impl Targets {
         // drain once for each. The barrier keeps what each held although the clear is
         // whole: from UNDEFINED the clears measured slower than with a barrier per image
         // (docs/performance.md).
-        let mut cleared: Vec<(vk::Image, Option<Transition>)> = Vec::new();
+        let by_pass = clear_depth_by_pass(frames, self.settings.depth_clear_in_pass);
+        let into = if by_pass { tracked::DEPTH_DRAWN } else { tracked::COPIED_TO };
+        let mut cleared: Vec<(vk::Image, vk::ImageView, vk::Extent2D, Option<Transition>)> = Vec::new();
         let mut ids = Vec::new();
         for (key, &id) in &self.map {
             let target = self.slab[id as usize].as_deref_mut().expect("a live target's slot");
@@ -988,7 +1049,11 @@ impl Targets {
             if target.cleared_at_draw == draws {
                 continue;
             }
-            cleared.push((target.image, target.track.enter(tracked::COPIED_TO, true)));
+            let extent = vk::Extent2D {
+                width: target.width.wrapping_mul(target.scale),
+                height: target.height.wrapping_mul(target.scale),
+            };
+            cleared.push((target.image, target.view, extent, target.track.enter(into, true)));
             target.cleared_at_draw = draws;
             target.depth_cleared_in = frames;
             target.zeroed = true;
@@ -1004,37 +1069,52 @@ impl Targets {
             return;
         }
         f.end_pass();
+        f.pass_times_between();
+        let aspect = DEPTH_ASPECTS;
+        let mut source = vk::PipelineStageFlags::empty();
+        let mut destination = vk::PipelineStageFlags::empty();
+        let barriers: Vec<vk::ImageMemoryBarrier> = cleared
+            .iter()
+            .filter_map(|(image, _, _, transition)| {
+                let transition = transition.as_ref()?;
+                source |= transition.source_stage;
+                destination |= transition.destination_stage;
+                Some(transition.image_barrier(*image, aspect))
+            })
+            .collect();
+        if !barriers.is_empty() {
+            recorder::command(move |c| {
+                // SAFETY: the recorder's command buffer; the images live until a retire.
+                unsafe { c.vk.util_barrier(c.into, source, destination, vk::DependencyFlags::empty(), &[], &[], &barriers) }
+            });
+            f.pass_times_mark(format_args!("whole depth clears: barrier"));
+        }
+        let images = cleared.len();
         recorder::command(move |c| {
-            let aspect = DEPTH_ASPECTS;
-            let mut source = vk::PipelineStageFlags::empty();
-            let mut destination = vk::PipelineStageFlags::empty();
-            let barriers: Vec<vk::ImageMemoryBarrier> = cleared
-                .iter()
-                .filter_map(|(image, transition)| {
-                    let transition = transition.as_ref()?;
-                    source |= transition.source_stage;
-                    destination |= transition.destination_stage;
-                    Some(transition.image_barrier(*image, aspect))
-                })
-                .collect();
             // Zero: the level tests GEQUAL and RB_DEPTH_CLEAR is zero.
             let value = vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 };
-            // SAFETY: the recorder's command buffer; the images live until a retire.
+            // SAFETY: the recorder's command buffer; the images and their views live
+            // until a retire.
             unsafe {
-                if !barriers.is_empty() {
-                    c.vk.util_barrier(c.into, source, destination, vk::DependencyFlags::empty(), &[], &[], &barriers);
-                }
-                for (image, _) in &cleared {
-                    c.vk.cmd_clear_depth_stencil_image(
-                        c.into,
-                        *image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &value,
-                        &[range(aspect)],
-                    );
+                for (image, view, extent, _) in &cleared {
+                    if by_pass {
+                        clear_depth_in_pass(c, *view, *extent, value);
+                    } else {
+                        c.vk.cmd_clear_depth_stencil_image(
+                            c.into,
+                            *image,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &value,
+                            &[range(aspect)],
+                        );
+                    }
                 }
             }
         });
+        f.pass_times_mark(format_args!(
+            "whole depth clears, {images} images, {}",
+            if by_pass { "in a pass" } else { "by transfer" }
+        ));
     }
 
     /// The Xenos clears the EDRAM surface as part of the resolve that reads it (bits 8

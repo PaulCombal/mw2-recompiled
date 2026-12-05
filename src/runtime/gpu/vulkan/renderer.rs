@@ -156,7 +156,31 @@ fn no_settings() -> TargetSettings {
         memory: vk::PhysicalDeviceMemoryProperties::default(),
         max_target_width: u32::MAX,
         physical: vk::PhysicalDevice::null(),
+        depth_clear_in_pass: false,
     }
+}
+
+/// Whether the EDRAM clear's whole depth clears are made as a pass's load rather than by
+/// transfer (renderer_targets.rs, clear_depth_in_pass): on AMD's own driver, Windows' and
+/// AMDVLK's, whose transfer clear of a depth image writes every byte. Elsewhere by
+/// transfer: RADV clears either way by its metadata, a pass at 0.15 ms a frame against
+/// 0.05 (S.S.D.D. 720p).
+///
+/// # Safety
+/// `physical` is the renderer's device's.
+unsafe fn depth_clear_in_pass(vk: &Vk, physical: vk::PhysicalDevice, api_version: u32) -> bool {
+    if api_version < vk::API_VERSION_1_2 {
+        return false;
+    }
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut more = vk::PhysicalDeviceProperties2 { p_next: (&raw mut driver).cast(), ..Default::default() };
+    // SAFETY: the caller's; a chain on this stack.
+    unsafe { vk.get_physical_device_properties2(physical, &mut more) };
+    let in_pass = driver.driver_id == vk::DriverId::AMD_PROPRIETARY;
+    if in_pass {
+        log_info!("renderer: whole depth clears made in a pass on AMD's driver");
+    }
+    in_pass
 }
 
 /// MW2_TIME_RENDER: where a frame's wall clock goes.
@@ -337,6 +361,8 @@ impl Renderer {
             memory: core.memory,
             max_target_width: properties.limits.max_framebuffer_width.min(properties.limits.max_image_dimension2_d),
             physical,
+            // SAFETY: the renderer's physical device.
+            depth_clear_in_pass: unsafe { depth_clear_in_pass(vk, physical, properties.api_version) },
         };
         self.resolves = Resolves::new(physical);
         self.pipelines.scaled = shadow_scale > 1;
