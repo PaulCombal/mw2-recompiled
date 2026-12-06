@@ -307,6 +307,12 @@ has not written since they were copied is read there instead of being copied.
 are made read-only through both windows of the physical bank, and the title's
 first write faults once, which marks the page and makes it writable again.
 
+The buffer is bound whole, so arena and shadow together are made no longer
+than the device's `maxStorageBufferRange`: the arena gives up what the shadow
+needs, and the shadow goes where the arena would be left under 32 MB. Intel's
+Windows drivers reach 4 bytes short of the 1 GB the two make, and their arena
+is 4 KB short of 512 MB.
+
 A page is `Never` (never copied), `Loose` (written since its copy), `Arming`
 (read-only, being copied) or `Watched` (read-only, the copy current). The
 consumer stores `Arming`, protects the run read-only, copies it and moves it to

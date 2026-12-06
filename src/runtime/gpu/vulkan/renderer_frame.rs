@@ -236,6 +236,9 @@ pub struct Core {
     pub arena_mapped: *mut u8,
     pub arena_bytes: u32,
     pub shadow_base: u32,
+    /// The storage buffer reach (maxStorageBufferRange) the arena and the shadow were fitted
+    /// to; 0 when the device's reach left them as asked.
+    pub arena_fitted_to: u64,
     pub arena: Arena,
     pub arena_peak: u32,
 
@@ -325,6 +328,7 @@ impl Core {
             arena_mapped: std::ptr::null_mut(),
             arena_bytes: 0,
             shadow_base: 0,
+            arena_fitted_to: 0,
             arena: Arena::empty(),
             arena_peak: 0,
             completed_serial: 0,

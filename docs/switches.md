@@ -153,6 +153,7 @@ the title writes the height twice a frame and a read from outside sees both valu
 | `MW2_ONLY_SHADER=<hex>[,...]`, `MW2_SKIP_SHADER=<hex>[,...]` | | draws only, or all but, the draws using those shaders |
 | `MW2_NO_CULL=1`, `MW2_NO_DEPTH_TEST=1` | | take culling or the depth test out of every pipeline |
 | `MW2_NO_SHADOW=1` | | no shadow of guest memory: every draw copies its vertex data into the arena |
+| `MW2_STORAGE_RANGE=<bytes>` | | takes the device's `maxStorageBufferRange` as at most that, and no less than Vulkan's 128 MB: the arena and the shadow of guest memory are fitted within it as on a device that reaches no further ([rendering.md](rendering.md#the-shadow-of-guest-memory)) |
 | `MW2_RECORD_THREAD=0` | | makes the Vulkan calls on the ring consumer instead of the recorder thread |
 | `MW2_IN_PLACE=0` | R | draws the sun's shadow cascades into EDRAM and copies them out, as the console does, instead of straight into the shadow map texture ([performance.md](performance.md)) |
 | `MW2_FUSED_PRESENT=0` | | blits the front buffer into the presented image and then runs the display colour table over it, in two passes, instead of one compute pass doing both ([rendering.md](rendering.md#resolves), [performance.md](performance.md)) |

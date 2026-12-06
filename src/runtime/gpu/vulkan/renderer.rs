@@ -442,7 +442,7 @@ impl Renderer {
             // there is room, the shadow of guest physical memory; asked for whole and
             // settled for what the device gives: on a shared-memory part it is system RAM,
             // and refusing to start because the largest did not fit would be the wrong answer.
-            if !make_arena(vk, core) {
+            if !make_arena(vk, core, u64::from(properties.limits.max_storage_buffer_range)) {
                 return false;
             }
 
@@ -531,8 +531,17 @@ impl Renderer {
         }
 
         let depth_name = |format: vk::Format| if format == vk::Format::D24_UNORM_S8_UINT { c"D24S8" } else { c"D32S8" };
+        let fitted = if core.arena_fitted_to != 0 {
+            CString::new(format!(
+                ", fitted to the {} bytes a storage buffer reaches (maxStorageBufferRange)",
+                core.arena_fitted_to
+            ))
+            .unwrap_or_default()
+        } else {
+            CString::default()
+        };
         log_info!(
-            "renderer: ready on %s, depth %s, float depth %s, %u MB frame arena%s",
+            "renderer: ready on %s, depth %s, float depth %s, %u MB frame arena%s%s",
             info.name.as_c_str(),
             depth_name(depth_format),
             depth_name(float_depth_format),
@@ -541,7 +550,8 @@ impl Renderer {
                 c" and a shadow of guest memory behind it"
             } else {
                 c", no shadow of guest memory"
-            }
+            },
+            fitted.as_c_str()
         );
         // MW2_SUBGROUP_CHECK: before anything else records on the device.
         #[cfg(feature = "diagnostics")]
@@ -636,6 +646,7 @@ impl Renderer {
             }
             set_shadow(std::ptr::null_mut(), 0);
             core.shadow_base = 0;
+            core.arena_fitted_to = 0;
             if !core.arena_mapped.is_null() {
                 vk.unmap_memory(core.arena_memory);
             }
@@ -817,17 +828,50 @@ impl Renderer {
 }
 
 /// The arena and the shadow behind it: the largest the device will give, halving from
-/// MW2_ARENA_MB (512) to 32 MB, the shadow dropped first.
+/// MW2_ARENA_MB (512) to 32 MB, the shadow dropped first. The buffer is bound whole, as a
+/// storage buffer, so it is made no longer than `reach`, the device's
+/// maxStorageBufferRange: the arena gives up what the shadow needs, and the shadow goes
+/// where the arena would then be less than 32 MB. Intel's Windows drivers reach 4 bytes
+/// short of the 1 GB the two make by default, and their arena is 4 KB short of 512 MB.
 ///
 /// # Safety
 /// `vk` is the renderer's device.
-unsafe fn make_arena(vk: &Vk, core: &mut Core) -> bool {
+unsafe fn make_arena(vk: &Vk, core: &mut Core, reach: u64) -> bool {
     static NO_SHADOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_shadow = *NO_SHADOW.get_or_init(|| cfg!(feature = "diagnostics") && crate::env::flag(c"MW2_NO_SHADOW"));
     let shadow_bytes = PHYSICAL_END - PHYSICAL_BASE;
     let mut wanted = (crate::env::number(c"MW2_ARENA_MB", u64::from(ARENA_WANTED >> 20)) as u32).wrapping_shl(20);
     let mut with_shadow = !no_shadow;
+    // MW2_STORAGE_RANGE=<bytes> (diagnostics): a shorter reach than the device's, down to the
+    // 128 MB Vulkan promises, to run what a device with a short one does.
+    let reach = if cfg!(feature = "diagnostics") {
+        reach.min(crate::env::number(c"MW2_STORAGE_RANGE", reach).max(128 << 20))
+    } else {
+        reach
+    };
+    // The most the arena may be, with or without the shadow behind it, in whole pages; the
+    // reach is a u32 limit, so the cast keeps every bit.
+    let page = |bytes: u64| (bytes & !0xFFF) as u32;
+    let shadowed_room = page(reach.saturating_sub(u64::from(shadow_bytes)));
+    let alone_room = page(reach);
+    let asked = wanted;
+    let mut reach_took_shadow = false;
     while wanted >= ARENA_LEAST {
+        // Whether the reach shaped this attempt: made the arena smaller or took the shadow.
+        let mut fitted = reach_took_shadow;
+        if with_shadow && wanted > shadowed_room {
+            if shadowed_room < ARENA_LEAST {
+                with_shadow = false;
+                reach_took_shadow = true;
+                continue;
+            }
+            wanted = shadowed_room;
+            fitted = true;
+        }
+        if wanted > alone_room {
+            wanted = alone_room;
+            fitted = true;
+        }
         let size = u64::from(wanted) + if with_shadow { u64::from(shadow_bytes) } else { 0 };
         let buffer = vk::BufferCreateInfo {
             size,
@@ -861,6 +905,7 @@ unsafe fn make_arena(vk: &Vk, core: &mut Core) -> bool {
                 {
                     core.arena_mapped = mapped.cast();
                     core.arena_bytes = wanted;
+                    core.arena_fitted_to = if fitted { reach } else { 0 };
                     if with_shadow {
                         core.shadow_base = wanted;
                         set_shadow(core.arena_mapped.add(wanted as usize), shadow_bytes);
@@ -876,7 +921,9 @@ unsafe fn make_arena(vk: &Vk, core: &mut Core) -> bool {
             }
         }
         if with_shadow {
+            // Without the shadow, at the size asked for: the arena gave way only to it.
             with_shadow = false;
+            wanted = asked;
         } else {
             wanted /= 2;
         }
