@@ -15,6 +15,7 @@
 use super::trace;
 use ash::vk;
 use std::ffi::{CStr, c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub struct Vk {
     pub device: ash::Device,
@@ -22,8 +23,10 @@ pub struct Vk {
     dynamic_rendering: ash::khr::dynamic_rendering::Device,
     extended_dynamic_state: ash::ext::extended_dynamic_state::Device,
     multi_draw: Option<ash::ext::multi_draw::Device>,
-    // The most one multi-draw may make; 0 without VK_EXT_multi_draw.
-    multi_draw_count: u32,
+    // The most one multi-draw may make; 0 without VK_EXT_multi_draw, and where the
+    // multi-draw check found it drawing wrong (keep_multi_draw). Set before the recorder
+    // starts, read by it after.
+    multi_draw_count: AtomicU32,
     // Begin and end rendering, the cull mode and the stencil op are there: without them
     // the renderer does not start (renderer.rs's initialise).
     dynamic_commands: bool,
@@ -73,7 +76,7 @@ impl Vk {
             dynamic_rendering,
             extended_dynamic_state,
             multi_draw: multi,
-            multi_draw_count,
+            multi_draw_count: AtomicU32::new(multi_draw_count),
             dynamic_commands,
             #[cfg(feature = "diagnostics")]
             trace: trace::on(),
@@ -86,8 +89,16 @@ impl Vk {
         self.device.handle()
     }
 
+    /// The most draws one multi-draw may make; 0 where none is made.
+    #[inline(always)]
     pub fn multi_draw(&self) -> u32 {
-        self.multi_draw_count
+        self.multi_draw_count.load(Ordering::Relaxed)
+    }
+
+    /// Stops making multi-draws (the multi-draw check's verdict): every draw is made with a
+    /// call of its own. Before the recorder starts.
+    pub fn stop_multi_draw(&self) {
+        self.multi_draw_count.store(0, Ordering::Relaxed);
     }
 
     pub fn dynamic_commands(&self) -> bool {

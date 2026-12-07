@@ -283,28 +283,31 @@ fn display_table_module(fused: bool) -> Vec<u32> {
     m.finish()
 }
 
-// MW2_SUBGROUP_CHECK (subgroup_check.rs, diagnostics builds): the capabilities, the scope and the location the
-// translated shaders use for a draw's record (shader/translator.rs, shader/bindings.rs).
+// The draw checks (draw_check.rs): the multi-draw check at every start
+// (multi_draw_check.rs) and MW2_SUBGROUP_CHECK (subgroup_check.rs, diagnostics builds).
+// The capabilities, the scope and the location the translated shaders use for a draw's
+// record (shader/translator.rs, shader/bindings.rs).
 #[cfg(feature = "diagnostics")]
 const CAPABILITY_GROUP_NON_UNIFORM: u32 = 61;
 #[cfg(feature = "diagnostics")]
 const CAPABILITY_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
-#[cfg(feature = "diagnostics")]
 const CAPABILITY_DRAW_PARAMETERS: u32 = 4427;
 #[cfg(feature = "diagnostics")]
 const SCOPE_SUBGROUP: u32 = 3;
-#[cfg(feature = "diagnostics")]
 const RECORD_LOCATION: u32 = crate::runtime::gpu::shader::bindings::RECORD_LOCATION;
+/// The bits of VertexIndex that name the draw checks' vertex: a check may lift a draw's
+/// vertices by a multiple of 2^24, as high as the renderer's records reach.
+pub const GRID_VERTEX_MASK: u32 = 0xFF_FFFF;
 
-/// The subgroup check's triangles: triangle k = VertexIndex / 3 is half of a cell of
-/// `cell` pixels, cells laid `columns` to a row over a `width`x`height` target, the top
-/// left half for an even k ((0,0), (1,0), (0,1), y down), the bottom right for an odd one
-/// ((1,0), (1,1), (0,1)). The record handed on flat at the translated shaders' location is
-/// BaseVertex, as the translated vertex shader hands its draw's on; `per_triangle` hands
-/// on the triangle's own first vertex instead (3k, which BaseVertex is when each triangle
-/// is its own draw), for the check's control, one draw of every triangle.
-#[cfg(feature = "diagnostics")]
-pub fn subgroup_check_vertex_shader(per_triangle: bool, columns: i32, cell: i32, width: u32, height: u32) -> Vec<u32> {
+/// The draw checks' triangles: triangle k = (VertexIndex & GRID_VERTEX_MASK) / 3 is half
+/// of a cell of `cell` pixels, cells laid `columns` to a row over a `width`x`height`
+/// target, the top left half for an even k ((0,0), (1,0), (0,1), y down), the bottom
+/// right for an odd one ((1,0), (1,1), (0,1)). The record handed on flat at the translated
+/// shaders' location is BaseVertex, as the translated vertex shader hands its draw's on;
+/// `per_triangle` hands on the triangle's own first vertex instead (3k, which BaseVertex
+/// is when each triangle is its own draw at the bottom), for the subgroup check's control,
+/// one draw of every triangle.
+pub fn grid_vertex_shader(per_triangle: bool, columns: i32, cell: i32, width: u32, height: u32) -> Vec<u32> {
     let mut m = Module::new();
     m.require_capability(CAPABILITY_DRAW_PARAMETERS);
     let u32_ = m.int(false);
@@ -324,6 +327,8 @@ pub fn subgroup_check_vertex_shader(per_triangle: bool, columns: i32, cell: i32,
     m.main_function(MODEL_VERTEX, &[index, base, position, record]);
 
     let vertex = m.result(op::LOAD, i32_, &[index]);
+    let mask = m.constant_s(GRID_VERTEX_MASK as i32);
+    let vertex = m.result(op::BITWISE_AND, i32_, &[vertex, mask]);
     let three = m.constant_s(3);
     let triangle = m.result(op::S_DIV, i32_, &[vertex, three]);
     let first = m.result(op::I_MUL, i32_, &[triangle, three]);
@@ -366,6 +371,23 @@ pub fn subgroup_check_vertex_shader(per_triangle: bool, columns: i32, cell: i32,
     let one = m.constant_f(1.0);
     let at = m.result(op::COMPOSITE_CONSTRUCT, f4, &[cx, cy, zero, one]);
     emit(&mut m.code, op::STORE, &[position, at]);
+    m.end_function()
+}
+
+/// out = record: the draw's record as the vertex shader handed it on, flat, into an
+/// R32_UINT attachment, for the multi-draw check (multi_draw_check.rs).
+pub fn record_pixel_shader() -> Vec<u32> {
+    let mut m = Module::new();
+    let u32_ = m.int(false);
+    let record = m.global(storage::INPUT, u32_);
+    emit(&mut m.decorations, op::DECORATE, &[record, decoration::LOCATION, RECORD_LOCATION]);
+    emit(&mut m.decorations, op::DECORATE, &[record, decoration::FLAT]);
+    let out = m.global(storage::OUTPUT, u32_);
+    emit(&mut m.decorations, op::DECORATE, &[out, decoration::LOCATION, 0]);
+    let main = m.main_function(MODEL_FRAGMENT, &[record, out]);
+    emit(&mut m.execution_modes, op::EXECUTION_MODE, &[main, MODE_ORIGIN_UPPER_LEFT]);
+    let value = m.result(op::LOAD, u32_, &[record]);
+    emit(&mut m.code, op::STORE, &[out, value]);
     m.end_function()
 }
 

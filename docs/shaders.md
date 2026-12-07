@@ -176,7 +176,8 @@ the draw's record, in the arena at the dword the draw passes as its base vertex
   (diagnostics builds) draws, at the renderer's start, 10^6 adjacent
   triangles of one to three pixels, each its own draw, in multi-draw runs as
   the renderer gathers them (half without indices, half with; one call a draw
-  under `MW2_NO_MULTI_DRAW=1`), the record in `BaseVertex`, with a pixel
+  where the multi-draw check stopped them ([rendering.md](rendering.md)),
+  or under `MW2_NO_MULTI_DRAW=1`), the record in `BaseVertex`, with a pixel
   shader that writes `record << 1 | (broadcastFirst(record) != record)` into
   an `R32_UINT` attachment read back; every pixel must hold its own
   triangle's record, or the check gives no verdict. A device without the

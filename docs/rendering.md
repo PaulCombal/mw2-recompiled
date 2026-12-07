@@ -690,6 +690,27 @@ queued with `recorder::joining`. Nearly every draw is made this way
 ([performance.md](performance.md)). Without `VK_EXT_multi_draw` each draw is
 made on its own.
 
+Each kind of multi-draw is checked at the renderer's start, before anything
+else records (`src/runtime/gpu/vulkan/multi_draw_check.rs`, over
+`draw_check.rs`): three runs of each, one as long as the renderer's longest
+run, then another as long and one of four draws, these two with their records
+2^26 up, 256 MB into the arena, as far as the later frame slots' records go;
+the indexed draws take their indices from 64 places in the buffer, and a
+fourth indexed run as long as the first takes them as 32-bit indices, which
+the renderer binds for a draw whose indices are. Each draw is a triangle, half of
+a 2x2 cell of an `R32_UINT` target, its record in `BaseVertex` as the
+renderer hands it on, and a pixel shader writes the record; read back, every triangle's own pixel must
+hold its record. Where either kind's draws did not draw so, or drew a pixel
+with a record none of them was given (an indexed record is 2^25 above a plain
+one, so a stray value still says its kind in the log), no multi-draw is made:
+every draw goes with a call of its own, as without the extension, and the
+start says so. Both stop, not the failing kind alone: the other has not been
+seen drawing right in play on such a device. A check that could not run stops
+them too. It takes about a millisecond of GPU time and a pipeline. On Intel's
+Windows driver for its Gen9 chips (UHD 620, 101.2145) `MW2_SUBGROUP_CHECK`'s
+multi-draw runs left half of its pixels undrawn, and the device was lost in
+the first level; with a call a draw it played.
+
 An indirect draw over commands the consumer writes into the arena does as much
 for the recorder, but it puts twenty more bytes a draw on the consumer, which
 is what four players wait on; the multi-draw keeps all of it on the recorder.
@@ -809,7 +830,8 @@ the colour target, against each per-stage, per-set and pool limit as the
 specification sums it), shader
 draw parameters, subgroup ballot in pixel shaders and seventeen interpolators.
 A device without one says which at the start. `VK_EXT_multi_draw` is used where
-there is one.
+there is one and the multi-draw check finds both kinds drawing as asked
+([The recorder thread](#the-recorder-thread)).
 
 On the console a shader is ready as soon as it is loaded. With
 `VK_EXT_graphics_pipeline_library` the runtime compiles it at that point too

@@ -58,8 +58,12 @@ pub mod renderer_in_place;
 pub mod renderer_resolve;
 pub mod renderer_targets;
 pub mod spirv_builtin;
-// MW2_SUBGROUP_CHECK: whether a subgroup of pixel invocations ever holds two draws
-// (subgroup_check.rs; diagnostics builds, at the renderer's start).
+// The renderer's checks of the device at its start, drawn and read back (draw_check.rs):
+// whether each kind of multi-draw draws what it is given (multi_draw_check.rs, every
+// build), and MW2_SUBGROUP_CHECK, whether a subgroup of pixel invocations ever holds two
+// draws (subgroup_check.rs, diagnostics builds).
+pub mod draw_check;
+pub mod multi_draw_check;
 #[cfg(feature = "diagnostics")]
 pub mod subgroup_check;
 // The renderer whole (renderer.rs), its frames, submissions and occlusion queries

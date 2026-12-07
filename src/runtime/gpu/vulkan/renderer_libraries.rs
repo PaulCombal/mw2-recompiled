@@ -408,6 +408,8 @@ fn optimise(vk: VkRef) {
 /// renderer, which kept every module, did not; and a shader whose partner has no library
 /// is built whole from the two modules (new_pipeline). `usable` says whether a module was
 /// made.
+// `vk` serves MW2_FORCE_REFUSED_LIBRARIES alone.
+#[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
 pub fn build_shader(vk: &Vk, pixel: bool, code: &[u32], scaled: bool, depth_format: vk::Format) -> Shader {
     let mut built = build(pixel, code, scaled, depth_format);
     #[cfg(feature = "diagnostics")]

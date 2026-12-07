@@ -47,15 +47,20 @@ impl fmt::Write for Line {
     }
 }
 
+// Pointer and say serve the Unix fault handler (crash.rs) and the watchpoints alone.
+
 /// %p as glibc writes it.
+#[cfg(not(windows))]
 pub struct Pointer(pub usize);
 
+#[cfg(not(windows))]
 impl fmt::Display for Pointer {
     fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
         if self.0 == 0 { to.write_str("(nil)") } else { write!(to, "{:#x}", self.0) }
     }
 }
 
+#[cfg(not(windows))]
 macro_rules! say {
     ($($text:tt)*) => {{
         let mut line = $crate::runtime::fault_text::Line::new();
@@ -63,4 +68,5 @@ macro_rules! say {
         line.send();
     }};
 }
+#[cfg(not(windows))]
 pub(crate) use say;

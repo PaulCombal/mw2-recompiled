@@ -14,6 +14,16 @@ use crate::runtime::gpu::registers::{
 use crate::runtime::gpu::shader::bindings::{RECORD_TEXTURES, RECORD_VERTEX_TEXTURES};
 use ash::vk;
 
+/// A multi-draw call makes fewer draws than this and the device's maxMultiDrawCount
+/// (RADV's is 2048); the recorder's runs and the multi-draw check's are made by this rule.
+pub const LONGEST_RUN: u32 = 2048;
+
+/// The most draws one multi-draw call makes on `vk`'s device; under two, every draw goes alone.
+#[inline(always)]
+pub fn longest_run(vk: &super::device::Vk) -> u32 {
+    vk.multi_draw().min(LONGEST_RUN).saturating_sub(1)
+}
+
 // std::min, std::max and std::clamp's rule: a comparison picks one argument, so a NaN or a
 // -0 passes through by position -- min and max answer `a` when either is NaN or the two
 // compare equal, clamp answers `v` when it is NaN (f32::min and f32::max answer otherwise).
@@ -507,9 +517,8 @@ mod path {
         counter.store(counter.load(Ordering::Relaxed).wrapping_add(n), Ordering::Relaxed);
     }
 
-    /// The draws the recorder holds back, to be made with one call; a call makes fewer draws
-    /// than maxMultiDrawCount, never as many.
-    const LONGEST_RUN: u32 = 2048; // RADV's maxMultiDrawCount
+    // The draws the recorder holds back are made with one call, of no more than longest_run.
+    use super::{LONGEST_RUN, longest_run};
 
     struct Gathering {
         command: vk::CommandBuffer,
@@ -617,7 +626,7 @@ mod path {
                 && run.count != 0
                 && run.command == c.into
                 && run.indexed == indexed
-                && run.count + 1 < c.vk.multi_draw().min(LONGEST_RUN)
+                && run.count < longest_run(c.vk)
             {
                 self.join(run);
                 return;
@@ -695,9 +704,8 @@ mod path {
         /// the vertex index again.
         #[inline(always)]
         fn join(&self, run: &mut Gathering) {
-            // run.count < LONGEST_RUN: a run is made before it reaches the shorter of the
-            // device's limit and LONGEST_RUN (run.count + 1 < limit), and a new run starts
-            // at 0.
+            // run.count < LONGEST_RUN: a run is made before it holds more than longest_run,
+            // which is under LONGEST_RUN, and a new run starts at 0.
             let at = (run.count & (LONGEST_RUN - 1)) as usize;
             debug_assert!(run.count < LONGEST_RUN);
             if run.indexed {

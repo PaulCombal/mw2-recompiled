@@ -553,7 +553,10 @@ impl Renderer {
             },
             fitted.as_c_str()
         );
-        // MW2_SUBGROUP_CHECK: before anything else records on the device.
+        // The multi-draw check, then MW2_SUBGROUP_CHECK, which makes its runs as the
+        // check left them: before anything else records on the device.
+        // SAFETY: the renderer's device and queue; the recorder has not started.
+        unsafe { super::multi_draw_check::run(vk, queue, info.queue_family, &self.core.memory) };
         #[cfg(feature = "diagnostics")]
         // SAFETY: the renderer's device and queue; the recorder has not started.
         unsafe {
