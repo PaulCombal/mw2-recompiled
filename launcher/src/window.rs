@@ -451,15 +451,15 @@ fn ratio_name(ratio: settings::Ratio) -> &'static str {
         settings::Ratio::Wider => "16:10",
         settings::Ratio::Standard => "4:3",
         settings::Ratio::Wide => "16:9",
+        settings::Ratio::Ultrawide => "21:9",
+        settings::Ratio::SuperUltrawide => "32:9",
     }
 }
 
-fn aspect(ratio: settings::Ratio) -> f32 {
-    match ratio {
-        settings::Ratio::Wider => 16.0 / 10.0,
-        settings::Ratio::Standard => 4.0 / 3.0,
-        settings::Ratio::Wide => 16.0 / 9.0,
-    }
+// The kept row's shape, its width over its height: a 21:9 row is its own screen's.
+fn aspect() -> f32 {
+    let (width, height) = settings::kept_frame();
+    width as f32 / height as f32
 }
 
 fn network_name(network: settings::Network) -> &'static str {
@@ -1724,9 +1724,11 @@ impl App {
                 "The shape of the game's picture: now ",
                 ratio_name(ratio),
                 if ratio == settings::Ratio::Wide { ", the console's own." } else { "." },
-                "\n\nChoose to go to the next: 16:9, 16:10, 4:3. A screen or window of another shape shows black bars. \
-                 The menus and the HUD follow the shape; 4:3 is the console's on a 4:3 TV. On 16:10 and 4:3, the videos \
-                 show whole between black bars, and the full-screen pictures fill the screen, their sides cut.",
+                "\n\nChoose to go to the next: 16:9, 16:10, 4:3, 21:9, 32:9. A screen or window of another shape shows \
+                 black bars. The menus and the HUD follow the shape, the HUD to the screen's edges; 4:3 is the console's \
+                 on a 4:3 TV. The videos show whole, between black bars on any shape but 16:9. On 16:10 and 4:3 the menus' full-screen \
+                 pictures fill the screen, their sides cut; on 21:9 and 32:9 they are cut above and below, and a \
+                 multiplayer map's loading picture shows whole, between black bars.",
                 NEXT_START
             ),
         ));
@@ -3327,7 +3329,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 let range = settings::WIDEST_FOV - settings::CONSOLE_FOV;
                 frame.slider = (settings::fov() - settings::CONSOLE_FOV) as f32 / range as f32;
                 frame.fov = settings::fov() as f32;
-                frame.aspect = aspect(settings::aspect_ratio());
+                frame.aspect = aspect();
                 frame.hint = b"LEFT AND RIGHT TO CHANGE, ESC OR (B) TO GO BACK".to_vec();
             }
             // RANK and PRESTIGE: the same, over what the player's stats can hold.

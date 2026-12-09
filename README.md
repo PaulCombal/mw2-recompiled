@@ -28,7 +28,7 @@
 
 - **Campaign and multiplayer**, with split screen for up to four controllers.
 - **Online with friends**: private matches and system link, through Steam invites or on your local network.
-- **Sharper than the console**: any window size or fullscreen; drawn at 720p, 1080p, 1440p or 4K, in 16:9, 16:10 or 4:3 (down to 640x480 for a CRT TV); antialiasing up to 8x; 16x texture filtering; sharper shadows; wider field of view.
+- **Sharper than the console**: any window size or fullscreen; drawn at 720p, 1080p, 1440p or 4K, in 16:9, 16:10 or 4:3 (down to 640x480 for a CRT TV), or 21:9 and 32:9 for ultrawide screens, the HUD at the screen's edges; antialiasing up to 8x; 16x texture filtering; sharper shadows; wider field of view.
 - **Your profiles**: set your rank and prestige, unlock everything, open any mission.
 - **Custom maps (beta)**: maps made for the PC game, converted by the launcher.
 - **Xbox 360-style controllers**, with rumble.
@@ -66,8 +66,8 @@ Not supported: ranked playlists, matchmaking without a [server](#online), and ke
 | Graphics | As on the console | Also |
 |---|---|---|
 | FULLSCREEN | | `F8` in the game |
-| ASPECT RATIO | 16:9 | 16:10, 4:3 |
-| RESOLUTION | 720p | 1080p, 1440p, 4K, or their 16:10 sizes (faster graphics cards); 640x480 to 2880x2160 in 4:3 |
+| ASPECT RATIO | 16:9 | 16:10, 4:3, 21:9, 32:9 |
+| RESOLUTION | 720p | 1080p, 1440p, 4K, or their 16:10 sizes (faster graphics cards); 640x480 to 2880x2160 in 4:3; 2560x1080, 3440x1440 (3408x1440 and thin bars) and 3840x1600 in 21:9; 3840x1080 and 5120x1440 in 32:9 |
 | STRETCH | off, black bars on a screen of another shape | on, the picture fills it (for a CRT TV) |
 | ANTIALIASING | 2x | 4x, 8x, off |
 | ANISOTROPY | 1x to 4x | 2x to 16x at least (sharper ground and walls at a slant) |
@@ -113,7 +113,7 @@ What the launcher sets is kept in a file named `.env` beside the executables, on
 | Setting | |
 |---|---|
 | `MW2_FULLSCREEN=1` | FULLSCREEN |
-| `MW2_RENDER=<w>x<h>`, `MW2_SCALE=<2 or 3>` | ASPECT RATIO and RESOLUTION |
+| `MW2_RENDER=<w>x<h>`, `MW2_SCALE=<2 to 4>` | ASPECT RATIO and RESOLUTION |
 | `MW2_STRETCH=1` | STRETCH |
 | `MW2_MSAA=<n>`, `MW2_NO_MSAA=1` | ANTIALIASING |
 | `MW2_ANISOTROPY=<2 to 16>` | ANISOTROPY |

@@ -265,9 +265,10 @@ pub mod renderer {
         unsafe { rd.resolve(registers) }
     }
 
-    /// The swap packet: the frame is what was resolved to this front buffer.
-    pub fn swap(rd: &mut Renderer, front_buffer: u32) {
-        rd.swap(front_buffer);
+    /// The swap packet: the frame is what was resolved to this front buffer, `width` by
+    /// `height` of it (0 for the whole).
+    pub fn swap(rd: &mut Renderer, front_buffer: u32, width: u32, height: u32) {
+        rd.swap(front_buffer, width, height);
     }
 
     /// The command processor is about to tell the title the work before this point has

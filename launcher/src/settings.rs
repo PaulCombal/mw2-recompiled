@@ -83,7 +83,8 @@ pub fn set_fullscreen(on: bool) {
     set("MW2_FULLSCREEN", if on { "1" } else { "0" });
 }
 
-pub const MAX_SCALE: i32 = 3;
+// 4 only in a 32:9 row, 1280x360 drawn as 5120x1440.
+pub const MAX_SCALE: i32 = 4;
 
 pub fn scale() -> i32 {
     number("MW2_SCALE", 1).clamp(1, MAX_SCALE)
@@ -102,22 +103,26 @@ const fn row(width: u32, height: u32, scale: i32) -> Resolution {
     Resolution { width, height, scale }
 }
 
-/// 16:9, the console's, 16:10 and 4:3.
+/// 16:9, the console's, 16:10, 4:3, and the ultrawide screens' 21:9 and 32:9.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Ratio {
     Wide,
     Wider,
     Standard,
+    Ultrawide,
+    SuperUltrawide,
 }
 
-pub const RATIOS: i32 = 3;
+pub const RATIOS: i32 = 5;
 
 impl Ratio {
     pub fn of(index: i32) -> Ratio {
         match index {
             1 => Ratio::Wider,
             2 => Ratio::Standard,
+            3 => Ratio::Ultrawide,
+            4 => Ratio::SuperUltrawide,
             _ => Ratio::Wide,
         }
     }
@@ -135,11 +140,20 @@ const STANDARD: [Resolution; 7] = [
     row(960, 720, 3),
 ];
 
+// 21:9 is a family of screens, 2560x1080 (64:27), 3440x1440 (43:18) and 3840x1600
+// (12:5): a row each, the largest frame of the screen's shape that a whole scale
+// makes no larger than the screen, the rest of it black bars -- 16 pixels at each
+// side of 3440x1440, 2 above and below 3840x1600.
+const ULTRAWIDE: [Resolution; 4] = [row(1280, 540, 1), row(1280, 540, 2), row(1136, 480, 3), row(1280, 532, 3)];
+const SUPER_ULTRAWIDE: [Resolution; 4] = [row(1280, 360, 1), row(1280, 360, 2), row(1280, 360, 3), row(1280, 360, 4)];
+
 pub fn resolutions(ratio: Ratio) -> &'static [Resolution] {
     match ratio {
         Ratio::Wide => &WIDE,
         Ratio::Wider => &WIDER,
         Ratio::Standard => &STANDARD,
+        Ratio::Ultrawide => &ULTRAWIDE,
+        Ratio::SuperUltrawide => &SUPER_ULTRAWIDE,
     }
 }
 
@@ -159,12 +173,14 @@ const fn frame_valid(width: u32, height: u32) -> bool {
 }
 
 const fn rows_valid() -> bool {
-    let all: [&[Resolution]; 3] = [&WIDE, &WIDER, &STANDARD];
+    let all: [&[Resolution]; 5] = [&WIDE, &WIDER, &STANDARD, &ULTRAWIDE, &SUPER_ULTRAWIDE];
     let mut set = 0;
     while set < all.len() {
         let mut i = 0;
         while i < all[set].len() {
-            if !frame_valid(all[set][i].width, all[set][i].height) {
+            let row = &all[set][i];
+            // Scale 4 is for 32:9 alone.
+            if !frame_valid(row.width, row.height) || row.scale > 3 && set != 4 {
                 return false;
             }
             i += 1;
@@ -177,7 +193,7 @@ const _: () = assert!(rows_valid());
 
 // MW2_RENDER's frame, as sscanf's "%ux%u" reads it; the console's when there is none or
 // it is no size.
-fn kept_frame() -> (u32, u32) {
+pub fn kept_frame() -> (u32, u32) {
     let frame = get("MW2_RENDER").and_then(|value| {
         let (width, rest) = scan_u(c_str(&value))?;
         let rest = rest.strip_prefix(b"x")?;
@@ -190,7 +206,11 @@ fn kept_frame() -> (u32, u32) {
 pub fn aspect_ratio() -> Ratio {
     let (width, height) = kept_frame();
     // unsigned arithmetic, wrapping
-    if width.wrapping_mul(10) == height.wrapping_mul(16) {
+    if width.wrapping_mul(9) > height.wrapping_mul(16) {
+        // Wider than 16:9: 32:9 from three times as wide as tall, past the middle of
+        // 21:9 and 32:9.
+        if width >= height.wrapping_mul(3) { Ratio::SuperUltrawide } else { Ratio::Ultrawide }
+    } else if width.wrapping_mul(10) == height.wrapping_mul(16) {
         Ratio::Wider
     } else if width.wrapping_mul(3) == height.wrapping_mul(4) {
         Ratio::Standard

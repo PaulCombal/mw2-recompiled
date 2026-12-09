@@ -9,16 +9,29 @@
 // HUD's and the menus' placement and the cinematics' letterbox follow its aspect --
 // the PC game's engine, which draws at any shape. So the sizes are written after
 // R_VideoSizes, and the aspect after R_SetVidConfig: the frame's width over its
-// height, square pixels, and the scene's pixel aspect from it. A cinematic is
-// letterboxed by the title itself, whole between black bars.
+// height, square pixels, and the scene's pixel aspect from it.
+//
+// A cinematic is letterboxed by the title itself (R_DrawCinematicLetterboxed): as
+// wide as the frame, as tall as 16:9 makes that, between black bars above and below.
+// It holds the height to the frame's and keeps the width, so on a frame wider than
+// 16:9 the video would be stretched across it; there it is drawn as tall as the frame
+// and as wide as 16:9 makes that, its two bars moved to its sides.
 //
 // A 2D picture made for the console's 16:9 screen and drawn over the whole frame -- a
-// loading screen, a menu's background, a full-screen overlay -- covers the frame
-// instead of stretching to it: it is as large as the frame where the shapes differ,
-// and what spills over is cut, as a 16:9 picture on a 16:10 screen is cut at its
-// sides. It is one whose every texture was loaded from a file: a copy of the screen
-// (a render target), which the menus blur behind them, is drawn over the frame too,
-// and must be left whole.
+// menu's background, a full-screen overlay -- covers the frame instead of stretching
+// to it: it is as large as the frame where the shapes differ, and what spills over is
+// cut, at its sides on a 16:10 screen, above and below on one wider than 16:9. The
+// menus lay their own bands and layers over the whole frame's width in front of it, so
+// the picture behind them has to reach as far. It is one whose every texture was
+// loaded from a file: a copy of the screen (a render target), which the menus blur
+// behind them, is drawn over the frame too, and must be left whole.
+//
+// A multiplayer map's loading screen, the material $levelbriefing, is drawn whole by
+// the title, 16:9, as tall as the frame and centred; nothing else is drawn beside it,
+// since on the console it covered the screen, so the sides of a wider frame would keep
+// what the frame before it left there. There black bars are drawn beside it, as the
+// title draws a cinematic's. Other centred 16:9 pictures, the multiplayer main menu's,
+// sit over a background of the menu's own and are left as they are.
 //
 // The menus lay some things out over the screen's width in their own units, which
 // they take as 640 + 213.333 * dvarbool(widescreen): 640 for 4:3 and 853.33 for 16:9,
@@ -31,10 +44,11 @@
 //
 // With the console's frame none of this does anything.
 
-use crate::guest::{Memory, PPCContext, PPCRegister, Register, guest_hook};
+use crate::guest::{Memory, PPCContext, PPCRegister, Register, guest_hook, preserving};
 use crate::log::log_info;
 use crate::runtime::render_size::{self, CONSOLE_FRAME};
 use crate::title::*;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
@@ -59,7 +73,9 @@ const TEXTURE_DEF_SIZE: u32 = 12;
 const TEXTURE_DEF_IMAGE: u32 = 8;
 const IMAGE_CATEGORY: u32 = 58;
 const LOADED_FROM_FILE: u8 = 3; // IMG_CATEGORY_LOAD_FROM_FILE
-// R_DrawStretchPic's material, past its eight floats, in the caller's parameter area
+// R_DrawStretchPic's colour and material, past its eight floats, in the caller's
+// parameter area
+const STRETCH_PIC_COLOUR: u32 = 84;
 const STRETCH_PIC_MATERIAL: u32 = 92;
 // An expression's Statement_s, its ExpressionSupportingData's static dvar list, a
 // StaticDvar { dvar_t*, name }, and an Operand { dataType, value }
@@ -105,6 +121,20 @@ fn say(memory: Memory, material: u32) {
     }
 }
 
+// Says once a material which picture was given black bars at its sides.
+#[cfg(T_DATA_BarMaterial)]
+fn say_barred(memory: Memory, material: u32) {
+    static SAID: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+    let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if said.len() >= 64 || !said.insert(material) {
+        return;
+    }
+    match memory.pointer_at(material) {
+        Some(name) => log_info!("render: a picture has black bars at its sides (%.64s)", memory.text(name)),
+        None => log_info!("render: a picture has black bars at its sides (unnamed)"),
+    }
+}
+
 fn cut(from: &mut PPCRegister, to: &mut PPCRegister, kept: f32) {
     let (start, end) = (from.as_f64(), to.as_f64());
     let middle = (start + end) * 0.5;
@@ -120,6 +150,76 @@ fn cover(ctx: &mut PPCContext, aspect: f32) {
     } else if aspect > CONSOLE_ASPECT {
         cut(&mut ctx.f6, &mut ctx.f8, CONSOLE_ASPECT / aspect);
     }
+}
+
+// Whether a picture is 16:9, as tall as the frame and centred on a frame wider than
+// that.
+fn whole_at_middle(x: f64, y: f64, w: f64, h: f64, width: f64, height: f64) -> bool {
+    y <= 0.5
+        && y + h >= height - 0.5
+        && w < width - 1.0
+        && (w - height * f64::from(CONSOLE_ASPECT)).abs() <= 1.0
+        && (x + w * 0.5 - width * 0.5).abs() <= 1.0
+}
+
+// Black bars from the frame's edges to a picture's sides, `from`..`to` across, drawn
+// as the title draws a cinematic's: its bar material in black. The call's colour and
+// material are read from the caller's parameter area, so it is made with the stack
+// pointer moved below a scratch area that holds the colour.
+#[cfg(T_DATA_BarMaterial)]
+fn side_bars(ctx: &mut PPCContext, memory: Memory, (from, to): (f64, f64), width: f64, height: f64) -> bool {
+    let material = memory.u32_at(T_DATA_BarMaterial);
+    let sp = ctx.r1.as_u32();
+    if material == 0 || sp < 0x1000 {
+        return false;
+    }
+    let colour = sp.wrapping_sub(0x100) & !0xF;
+    for (i, value) in [0.0f32, 0.0, 0.0, 1.0].into_iter().enumerate() {
+        memory.store_u32(colour + 4 * i as u32, value.to_bits());
+    }
+    preserving(ctx, |ctx| {
+        let below = sp.wrapping_sub(0x200) & !0xF;
+        for (x, w) in [(0.0, from), (to, width - to)] {
+            if w <= 0.0 {
+                continue;
+            }
+            ctx.r1.u64 = u64::from(below);
+            memory.store_u32(below + STRETCH_PIC_COLOUR, colour);
+            memory.store_u32(below + STRETCH_PIC_MATERIAL, material);
+            ctx.f1.f64 = x;
+            ctx.f2.f64 = 0.0;
+            ctx.f3.f64 = w;
+            ctx.f4.f64 = height;
+            ctx.f5.f64 = 0.0;
+            ctx.f6.f64 = 0.0;
+            ctx.f7.f64 = 1.0;
+            ctx.f8.f64 = 1.0;
+            T_R_DrawStretchPic.original(ctx, memory);
+        }
+    });
+    true
+}
+
+thread_local! {
+    // Inside R_DrawCinematicLetterboxed on a frame wider than the video: the width the
+    // video is drawn, and how many of its R_DrawStretchPic calls have been made.
+    static PILLARBOX: Cell<Option<(f64, u32)>> = const { Cell::new(None) };
+}
+
+// One of R_DrawCinematicLetterboxed's three pictures, its bars above and below and the
+// video between them, moved to a frame wider than the video: the first bar to the
+// left, the second to the right, the video between them, each as tall as the frame.
+fn pillarbox(ctx: &mut PPCContext, width: f64, height: f64, video: f64, call: u32) {
+    let bar = (width - video) * 0.5;
+    let (x, w) = match call {
+        0 => (0.0, bar),
+        1 => (width - bar, bar),
+        _ => (bar, video),
+    };
+    ctx.f1.f64 = f64::from(x as f32);
+    ctx.f2.f64 = 0.0;
+    ctx.f3.f64 = f64::from(w as f32);
+    ctx.f4.f64 = height;
 }
 
 fn entry(entries: u32, i: u32) -> u32 {
@@ -239,12 +339,37 @@ guest_hook!(T_R_SetVidConfig, |ctx, memory| {
     memory.store_u32(config + FRAME_PIXEL_ASPECT, (frame_height * aspect / frame_width).to_bits());
 });
 
+// R_DrawCinematicLetterboxed works out the video's height as the title does, the
+// frame's width times its pixels' aspect times 9/16, and holds it to the frame's
+// height. Where it is held, the frame is wider than the video, and the video's width
+// is the frame's height over that pixel aspect times 16/9.
+#[cfg(T_R_DrawCinematicLetterboxed)]
+guest_hook!(T_R_DrawCinematicLetterboxed, |ctx, memory| {
+    let config = T_DATA_VidConfig;
+    let width = memory.u32_at(config + FRAME_WIDTH) as f32;
+    let height = memory.u32_at(config + FRAME_HEIGHT) as f32;
+    let pixel = f32::from_bits(memory.u32_at(config + FRAME_PIXEL_ASPECT));
+    let wider = render_size::frame() != CONSOLE_FRAME && pixel * width * (9.0 / 16.0) > height;
+    if wider {
+        let video = f64::from(height) * 16.0 / 9.0 / f64::from(pixel);
+        PILLARBOX.set(Some((video, 0)));
+    }
+    T_R_DrawCinematicLetterboxed.original(ctx, memory);
+    PILLARBOX.set(None);
+});
+
 guest_hook!(T_R_DrawStretchPic, |ctx, memory| {
     if render_size::frame() != CONSOLE_FRAME {
         let config = T_DATA_VidConfig;
         let width = f64::from(memory.u32_at(config + FRAME_WIDTH));
         let height = f64::from(memory.u32_at(config + FRAME_HEIGHT));
         let aspect = f32::from_bits(memory.u32_at(config + ASPECT));
+        if let Some((video, call)) = PILLARBOX.get() {
+            PILLARBOX.set(Some((video, call + 1)));
+            pillarbox(ctx, width, height, video, call);
+            T_R_DrawStretchPic.original(ctx, memory);
+            return;
+        }
         let material = memory.u32_at(ctx.r1.as_u32().wrapping_add(STRETCH_PIC_MATERIAL));
         let (x, y, w, h) = (ctx.f1.as_f64(), ctx.f2.as_f64(), ctx.f3.as_f64(), ctx.f4.as_f64());
         if material != 0
@@ -256,6 +381,15 @@ guest_hook!(T_R_DrawStretchPic, |ctx, memory| {
         {
             cover(ctx, aspect);
             say(memory, material);
+        } else if aspect > CONSOLE_ASPECT
+            && material != 0
+            && whole_at_middle(x, y, w, h, width, height)
+            && memory.pointer_at(material).is_some_and(|name| memory.holds(name, c"$levelbriefing"))
+        {
+            #[cfg(T_DATA_BarMaterial)]
+            if side_bars(ctx, memory, (x, x + w), width, height) {
+                say_barred(memory, material);
+            }
         }
     }
     T_R_DrawStretchPic.original(ctx, memory);

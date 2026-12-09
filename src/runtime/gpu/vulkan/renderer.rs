@@ -308,11 +308,12 @@ impl Renderer {
         // SAFETY: the renderer's device, of `physical`.
         let samples = unsafe { multisampling(vk, physical, &properties, depth_format, float_depth_format) };
 
-        // MW2_SCALE=2 or 3 draws everything that many times wider and taller; the scale is
-        // lowered until a surface of 4096 of the title's pixels fits the device's images.
+        // MW2_SCALE=2 to 4 draws everything that many times wider and taller (4 is for a
+        // 32:9 frame, 1280x360 drawn as 5120x1440); the scale is lowered until a surface
+        // of 4096 of the title's pixels fits the device's images.
         // SAFETY: the renderer's physical device.
         let properties = unsafe { vk.get_physical_device_properties(physical) };
-        let asked = crate::env::number(c"MW2_SCALE", 1).clamp(1, 3) as u32;
+        let asked = crate::env::number(c"MW2_SCALE", 1).clamp(1, 4) as u32;
         // SAFETY: as above.
         let scale = unsafe { mw2_shaders::shader_build::scale(&instance, physical, asked) };
         let frame = render_size::frame();
@@ -771,15 +772,16 @@ impl Renderer {
         unsafe { resolves.resolve(vk, targets, &mut FrameView { vk, core }, r) };
     }
 
-    /// The swap packet: the frame is what was resolved to this front buffer.
-    pub fn swap(&mut self, front_buffer: u32) {
+    /// The swap packet: the frame is what was resolved to this front buffer, `width` by
+    /// `height` of it (0 for the whole).
+    pub fn swap(&mut self, front_buffer: u32, width: u32, height: u32) {
         let Renderer { vk, core, targets, resolves, .. } = self;
         let Some(vk) = vk.as_deref() else { return };
         if core.device == vk::Device::null() {
             return;
         }
         // SAFETY: the renderer's live device.
-        unsafe { resolves.swap(vk, targets, &mut FrameView { vk, core }, front_buffer) };
+        unsafe { resolves.swap(vk, targets, &mut FrameView { vk, core }, front_buffer, width, height) };
     }
 
     /// The title's own occlusion query, bracketed by two EVENT_WRITE_ZPD events.

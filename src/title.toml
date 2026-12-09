@@ -73,6 +73,13 @@ T_Dvar_RegisterInt = "sub_8230EE48"
 T_R_VideoSizes         = "sub_823C3DD0"
 T_R_SetVidConfig       = "sub_823C35C8"
 T_R_DrawStretchPic     = "sub_823C6DB0"
+# R_DrawCinematicLetterboxed(drawVideo): the video as wide as the frame and as
+# tall as 16:9 makes it, held to the frame's height, with a black bar above and
+# below; the bars are its first two R_DrawStretchPic calls, the video its third.
+T_R_DrawCinematicLetterboxed = "sub_823DB2F8"
+# the material R_DrawCinematicLetterboxed draws its bars with, in black: the
+# pointer at 8360 past its r31
+T_DATA_BarMaterial     = 0x83B3CA28
 T_UI_EvaluateStatement = "sub_822D72F0"   # a menu expression's value (localClientNum, statement)
 T_DATA_VidConfig       = 0x83B3A928
 # gfxRenderTargets: 20 bytes a render target { image, colour surface, depth
@@ -475,6 +482,8 @@ T_Dvar_RegisterInt         = "sub_822E1620"
 T_R_VideoSizes         = "sub_8238E5D0"
 T_R_SetVidConfig       = "sub_8238DDC8"
 T_R_DrawStretchPic     = "sub_823915B0"
+T_R_DrawCinematicLetterboxed = "sub_8238D848"
+T_DATA_BarMaterial     = 0x83C932A8
 T_UI_EvaluateStatement = "sub_822BF4B8"
 T_DATA_VidConfig       = 0x83C911A8
 T_DATA_RenderTargets   = 0x83E49800

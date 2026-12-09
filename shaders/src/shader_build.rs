@@ -87,7 +87,7 @@ fn max_image(instance: &ash::Instance, physical: vk::PhysicalDevice) -> u32 {
 /// As depth_format.
 pub unsafe fn scale(instance: &ash::Instance, physical: vk::PhysicalDevice, asked: u32) -> u32 {
     let most = max_image(instance, physical);
-    let mut scale = asked.clamp(1, 3);
+    let mut scale = asked.clamp(1, 4);
     while scale > 1 && 4096u32.wrapping_mul(scale) > most {
         scale -= 1;
     }

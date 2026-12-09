@@ -396,7 +396,11 @@ destination address, and a texture fetch of that address binds the image.
 - **The frame** is the front buffer the swap packet names (`PM4_XE_SWAP`, which
   `VdSwap` writes): a resolve destination like any other. At the swap its
   newest copy goes into one of four present images through the display colour
-  table, and is submitted. Where the copy is texel for texel (an 8-bit front
+  table, and is submitted. What is shown of the copy is the packet's width and
+  height, the front buffer's texture header's, as Xenia shows it: the copy is the
+  whole destination surface, whose pitch is a whole number of 32 texels, so a
+  frame 1136 wide lies in a surface 1152 wide whose last 16 columns are not the
+  picture. Where the copy is texel for texel (an 8-bit front
   buffer the present image's size, which every setting gives), one compute pass
   fetches the front buffer and writes the table's result
   (`display_table.rs`'s `apply_from`). It does so in place of a blit and a pass of
@@ -449,7 +453,7 @@ nor write.
 
 ## Resolution scale
 
-`MW2_SCALE=2` or `3`, read once at start-up, makes every EDRAM surface, every
+`MW2_SCALE=2`, `3` or `4`, read once at start-up, makes every EDRAM surface, every
 resolve copy and the present images that many times wider and taller. The
 title is not told. A `Target`'s and a `Resolved`'s sizes, the keys, and every
 rectangle worked out from the registers stay in the title's pixels, and are
@@ -457,6 +461,12 @@ multiplied where they are handed to Vulkan: image extents, render areas,
 viewport and scissor, and the regions of resolves, copies and blits. So the
 frame is still "a colour resolve of 1280x720". The scale is lowered until
 4096 of the title's pixels fit one of the device's images.
+
+4 is for a 32:9 frame, 1280x360 drawn as 5120x1440; the launcher offers it there
+alone. The EDRAM surfaces are 4096 rows tall whatever the frame, so the images grow
+with the square of the scale: mp_afghan on a Ryzen APU (RADV) held 4.2 GB of GPU
+memory at 3x of 1280x720, 5.5 GB at 3x of 1280x360 and 8.1 GB at 4x of 1280x360,
+at about 23, 28 and 15 frames a second.
 
 The scale is a whole number, so the title's scissors and resolve rectangles
 land on pixel boundaries, and it applies to every surface, since the passes
@@ -514,7 +524,8 @@ The launcher's SHADOWS entry keeps it as `MW2_SHADOW_SCALE=<n>`.
 
 `MW2_RENDER=<w>x<h>` (`src/hooks/render_size.rs`, `src/runtime/render_size.rs`) gives the title another frame
 than the console's 1280x720, and so another shape: 960x600 is 16:10, and at
-`MW2_SCALE=2` the window gets 1920x1200. The present images are the frame
+`MW2_SCALE=2` the window gets 1920x1200; 1280x540 is 21:9 (2560x1080 at 2x) and
+1280x360 32:9 (3840x1080 at 3x, 5120x1440 at 4x). The present images are the frame
 times the scale; the window letterboxes them.
 
 **Where the title takes its sizes.** Not from the video mode: `R_VideoSizes`
@@ -554,18 +565,52 @@ The title's own count of samples stays 2, the console's: `MW2_MSAA` and
 `MW2_NO_MSAA` act on the surfaces the title multisamples, and a title drawing
 at 1x would leave them none.
 
+**A frame wider than 16:9.** 21:9 and 32:9 need no more than a frame of that
+shape: the HUD and the menus are placed by their alignment, which follows the
+`vidConfig`, so the HUD goes to the frame's edges, and the view is as tall as
+the console's and wider. Such a frame is as wide as the console's and less tall,
+since a frame is no wider than 1280 (a 21:9 scene is 1200x506).
+
 **Pictures made for 16:9.** A cinematic is letterboxed by the title itself:
-`R_DrawCinematicLetterboxed` draws the 16:9 video whole, as wide as the frame,
-between black bars. A 2D picture over the whole frame (a loading screen, a
-menu's background, a full-screen overlay) would be stretched; it covers the
-frame instead: the hook on `R_DrawStretchPic` makes it as large as the frame
-and cuts what spills over, its sides on a 16:10 or 4:3 frame. It does so for a
-picture whose every texture was loaded from a file
-(`IMG_CATEGORY_LOAD_FROM_FILE`). A copy of the screen (a render target), which
-the menus blur behind them, is drawn over the frame too, and is left whole.
+`R_DrawCinematicLetterboxed` draws the 16:9 video as wide as the frame, as tall
+as that makes it, between black bars above and below, the bars its first two
+`R_DrawStretchPic` calls and the video its third. It holds the height to the
+frame's and keeps the width, so on a frame wider than 16:9 the video would be
+stretched across it. There the hook on it marks the three calls, and the hook on
+`R_DrawStretchPic` draws the video as tall as the frame and centred, and the two
+bars at its sides.
+
+A 2D picture over the whole frame (a menu's background, a full-screen overlay)
+would be stretched; it covers the frame instead: the hook on `R_DrawStretchPic`
+makes it as large as the frame and cuts what spills over, its sides on a 16:10 or
+4:3 frame, above and below on a wider one. It does so for a picture whose every
+texture was loaded from a file (`IMG_CATEGORY_LOAD_FROM_FILE`). A copy of the
+screen (a render target), which the menus blur behind them, is drawn over the
+frame too, and is left whole. On a wider frame the picture is not shown whole
+between bars: the menus lay their own bands and a moving cloud layer over the
+whole width in front of it, which would stand out at its sides.
+
+A multiplayer map's loading screen, the material `$levelbriefing`, is drawn by
+the title itself 16:9, as tall as the frame and centred, and nothing else on that
+screen reaches its sides; on the console it covered the screen. On a wider frame
+the sides would keep what the frame before them held, the main menu, so the hook
+draws black bars there, with the material and the black the cinematic's bars are
+drawn with. It is that material alone: the multiplayer main menu's picture is
+16:9, as tall and centred too, over a background of the menu's own. The mode's and
+the map's names, placed by the screen's edges, stand on the bars.
+
+At 32:9 some menu layers are narrower than the frame, and their ends show as
+faint vertical edges in the campaign's menus.
+
+The HUD keeps to the safe area, which the profile holds and the game's own screen
+adjustment sets: the profile's value is written over `safeArea_adjusted_horizontal`
+and `_vertical` whenever they differ, so a `set` of either does not hold, and the
+HUD is placed by it at a level's load. At 0.6 across, written into the profile
+before a load, the HUD of a 32:9 match stands well in from the screen's edges.
 
 The run's log names each material the first time it is cut ("a picture covers
-the frame (mw2_main_background)").
+the frame (mw2_main_background)") or given bars ("a picture has black bars at its
+sides ($levelbriefing)").
 
 **The menus' own width.** The menus place most things by their alignment,
 which follows the `vidConfig`, but some lay out across the screen by
@@ -574,7 +619,9 @@ dvarbool(widescreen)`: 640 at 4:3, 853.33 at 16:9. The experience bar's
 width is one. Before the evaluator (`UI_EvaluateStatement`) runs a
 statement, a constant it multiplies `dvarbool(widescreen)` by, on either
 side, is scaled by the share of the way from 4:3 to 16:9 the picture's shape
-is: 0.6 at 16:10, so the width is 768. Each constant is scaled once; one a
+is: 0.6 at 16:10, so the width is 768; past 16:9 it is more than 1, 2.33 at
+1280x540 (21:9), so the width is 1138 and the experience bar spans the wider
+frame. Each constant is scaled once; one a
 zone loads again is scaled again. `widescreen` itself stays 1: the menus also
 test it (the loading screen shows its bar `when( dvarbool(widescreen) )`), and
 a test makes a whole number of what it is given.

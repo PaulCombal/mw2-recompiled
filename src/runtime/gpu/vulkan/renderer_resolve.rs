@@ -585,7 +585,15 @@ impl Resolves {
     /// # Safety
     /// `vk` is the renderer's live device and the recorder's, of the physical device new
     /// was given; `targets` and `f` are the renderer's.
-    pub unsafe fn swap<F: Frame>(&mut self, vk: &Vk, targets: &mut Targets, f: &mut F, front_buffer: u32) {
+    pub unsafe fn swap<F: Frame>(
+        &mut self,
+        vk: &Vk,
+        targets: &mut Targets,
+        f: &mut F,
+        front_buffer: u32,
+        width: u32,
+        height: u32,
+    ) {
         let front = front_buffer & !0xFFF;
         let Some(ring) = self.records.resolved_to.get(&front) else { return };
         let newest = ring.newest as usize;
@@ -593,6 +601,12 @@ impl Resolves {
         if frame.image == vk::Image::null() || frame.depth {
             return;
         }
+        // What is shown is the swap packet's width and height of the front buffer, from
+        // its texture header, as Xenia presents it: the copy is the whole destination
+        // surface, whose pitch is a whole number of 32 texels, so a frame 1136 wide is
+        // resolved into a surface 1152 wide and its last 16 columns are not the picture.
+        let shown_width = if width != 0 { width.min(frame.width) } else { frame.width };
+        let shown_height = if height != 0 { height.min(frame.height) } else { frame.height };
         // Filtered as its format allows; a format that cannot be blitted out of is not
         // presented (format_support.rs).
         let Some(filter) = frame.blit else {
@@ -619,8 +633,8 @@ impl Resolves {
         // apply_from); in a diagnostics build MW2_FUSED_PRESENT=0 keeps them apart.
         if frame.format == vk::Format::R8G8B8A8_UNORM
             && frame.view != vk::ImageView::null()
-            && frame.width.wrapping_mul(frame.scale) == present.width
-            && frame.height.wrapping_mul(frame.scale) == present.height
+            && shown_width.wrapping_mul(frame.scale) == present.width
+            && shown_height.wrapping_mul(frame.scale) == present.height
         {
             let (slot, frames) = (f.frame_slot(), f.frames());
             // SAFETY: the caller's.
@@ -674,7 +688,7 @@ impl Resolves {
             src_subresource: colour_layers(),
             src_offsets: [
                 vk::Offset3D { x: 0, y: 0, z: 0 },
-                scaled3(frame.width as i32, frame.height as i32, 1, frame.scale),
+                scaled3(shown_width as i32, shown_height as i32, 1, frame.scale),
             ],
             dst_subresource: colour_layers(),
             dst_offsets: [

@@ -150,8 +150,9 @@ kernel_import!(VdSwap, |ctx, memory| {
             XE_SWAP_PACKET,
             SWAP_SIGNATURE,
             if front_buffer != 0 { to_physical(front_buffer) } else { 0 },
-            if fetch != 0 { (size & 0x1FFF) + 1 } else { DISPLAY_WIDTH },
-            if fetch != 0 { ((size >> 13) & 0x1FFF) + 1 } else { DISPLAY_HEIGHT },
+            // Without the header, 0 by 0: the swap then shows the whole front buffer.
+            if fetch != 0 { (size & 0x1FFF) + 1 } else { 0 },
+            if fetch != 0 { ((size >> 13) & 0x1FFF) + 1 } else { 0 },
         ];
         for i in 0..RESERVED_DWORDS {
             memory.store_u32(dwords + i * 4, packet.get(i as usize).copied().unwrap_or(TYPE2_NOP));

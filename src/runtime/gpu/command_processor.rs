@@ -1358,8 +1358,9 @@ impl CommandProcessor {
                 if count >= 2 {
                     s.next();
                     let front_buffer = s.next();
+                    let (width, height) = if count >= 4 { (s.next(), s.next()) } else { (0, 0) };
                     if rendering() {
-                        renderer::swap(rd, front_buffer);
+                        renderer::swap(rd, front_buffer, width, height);
                     }
                 }
                 let swaps = SWAPS_PARSED.load(Relaxed) + 1;
