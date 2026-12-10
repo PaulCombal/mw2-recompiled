@@ -525,7 +525,22 @@ PLAY CAMPAIGN and PLAY MULTIPLAYER start `mw2-sp` and `mw2-mp` beside the
 launcher, the names a release gives the two game executables. Before that,
 and before REPORT A BUG starts either, the launcher checks the compiled
 shaders, and compiles them first when they do not fit (SHADERS, with its
-progress and CANCEL). It does the same after an install. While either entry
+progress and CANCEL). It does the same after an install. After the first one
+(`first_install`: no playable game in `game/` as it started, and no `MW2_FULLSCREEN`,
+`MW2_RENDER`, `MW2_SCALE` or `MW2_NETWORK` in `.env`) a QUICK SETUP comes before that compile
+(`quick_setup_entries`), as the resolution it picks is one the shaders are compiled for. Its
+first step turns FULLSCREEN on and sets the shape and row `settings::suited` finds for the
+screen the window is on, SDL's desktop mode in pixels: the shape nearest the screen's, and its
+largest row that fits on the screen and is no taller than 1080 lines, 1200 at 16:10, so that a
+large screen on a slow graphics card is not given more than it draws in time (3440x1440 gets
+2560x1080, a Steam Deck 1280x800). FULLSCREEN, ASPECT RATIO and RESOLUTION change there as on
+GRAPHICS. The second step chooses the NETWORK, with the NETWORK screen's cards; each step opens
+on its NEXT or DONE, so that two presses take what was picked and stay offline. SKIP SETUP writes
+the console's picture, in a window, and NONE, so that the setup is not offered again; a screen
+not wider than tall, smaller than every row of its shape, or one that cannot be read, goes to
+the network at once, with no BACK. In a diagnostics build
+`MW2_QUICK_SETUP=1` opens it at the start, and `MW2_SETUP_SCREEN=<w>x<h>` stands in for the
+screen. While either entry
 is chosen, the pane shows two cards in the look of the game's callsigns
 (`ui::Frame::cards`): the NETWORK setting the game will play on, and the
 profile at the first controller. On Steam the name the other players see is
@@ -795,7 +810,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `tools/routes/` | recorded walks and flights for `MW2_WALK_PATH` and `MW2_FLY_PATH` |
 | `launcher/` | the launcher, a cargo binary: install, starting the game, custom maps ([The launcher](#the-launcher)) |
 | `assets/icons/` | the game's and the launcher's icons, made by `tools/icons.py` ([The launcher](#the-launcher)) |
-| `assets/fonts/` | the fonts of the launcher and the system's screens (Barlow), and Michroma for the README's titles; SIL Open Font License |
+| `assets/fonts/` | the fonts of the launcher and the system's screens (Barlow), and Aldrich for the README's title and tiles; SIL Open Font License |
 | `relay/` | the relay server for NETWORK SERVER, and its Dockerfile ([relay.md](relay.md)) |
 | `docs/` | this documentation |
 

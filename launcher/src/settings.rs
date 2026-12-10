@@ -248,6 +248,44 @@ pub fn set_resolution(ratio: Ratio, row: i32) {
     save(&kept);
 }
 
+/// What a screen of `width` x `height` pixels is drawn best at, for the quick setup: the
+/// shape nearest the screen's, and its largest row that fits on the screen and is no taller
+/// than 1080 lines, 1200 at 16:10, so that a large screen on a slow graphics card is not
+/// given more than it draws in time. None for a screen of no size, one not wider than
+/// tall, or one smaller than every row of its shape (a 1024x600 netbook's 16:9), which
+/// keeps the console's picture in a window.
+pub fn suited(width: u32, height: u32) -> Option<(Ratio, i32)> {
+    if width == 0 || height == 0 || width <= height {
+        return None;
+    }
+    let shape = width as f64 / height as f64;
+    let shapes = [
+        (Ratio::Wide, 16.0 / 9.0),
+        (Ratio::Wider, 16.0 / 10.0),
+        (Ratio::Standard, 4.0 / 3.0),
+        (Ratio::Ultrawide, 64.0 / 27.0),
+        (Ratio::SuperUltrawide, 32.0 / 9.0),
+    ];
+    let off = |of: f64| (shape / of).ln().abs();
+    let ratio = shapes.iter().min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?.0;
+    let tallest = if ratio == Ratio::Wider { 1200 } else { 1080 };
+    let drawn = |row: &Resolution| (row.width * row.scale as u32, row.height * row.scale as u32);
+    let mut best: Option<usize> = None;
+    for (index, row) in resolutions(ratio).iter().enumerate() {
+        let (w, h) = drawn(row);
+        if w <= width && h <= height && h <= tallest && best.is_none_or(|at| h > drawn(&resolutions(ratio)[at]).1) {
+            best = Some(index);
+        }
+    }
+    Some((ratio, best? as i32))
+}
+
+/// Whether fullscreen, the resolution or the network was ever written: the quick setup
+/// is for a launcher where none was.
+pub fn picture_or_network_set() -> bool {
+    ["MW2_FULLSCREEN", "MW2_RENDER", "MW2_SCALE", "MW2_NETWORK"].iter().any(|name| get(name).is_some())
+}
+
 /// The next shape, with the row of it nearest in height to the kept one.
 pub fn next_aspect_ratio() {
     let kept = current_resolution();

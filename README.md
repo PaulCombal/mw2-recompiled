@@ -24,16 +24,14 @@
 
 <a id="features" href="#features"><img src="docs/images/readme/h-features.svg" alt="Features" height="56"></a>
 
-<img src="docs/images/readme/features.svg" width="100%" alt="60 fps or more; up to 4K, 16:9, 16:10 or 4:3; 1 to 4 players in split screen; Steam invites; online play, opt-in; PC custom maps (beta)">
+<img src="docs/images/readme/features.svg" width="100%" alt="60 fps or more; any resolution, 720p to 4K and ultrawide; 1 to 4 players in split screen; online play, opt-in: Steam invites, LAN or a server; public matchmaking: Find Game on Steam or a server; custom mods: PC maps (beta) and console mods">
 
 - **Campaign and multiplayer**, with split screen for up to four controllers.
 - **Online with friends**: private matches and system link, through Steam invites or on your local network.
 - **Sharper than the console**: any window size or fullscreen; drawn at 720p, 1080p, 1440p or 4K, in 16:9, 16:10 or 4:3 (down to 640x480 for a CRT TV), or 21:9 and 32:9 for ultrawide screens, the HUD at the screen's edges; antialiasing up to 8x; 16x texture filtering; sharper shadows; wider field of view.
 - **Your profiles**: set your rank and prestige, unlock everything, open any mission.
-- **Custom maps (beta)**: maps made for the PC game, converted by the launcher.
+- **Maps and mods**: maps made for the PC game (beta), and mods, Bot Warfare's offline bots among them ([below](#mods)).
 - **Xbox 360-style controllers**, with rumble.
-
-Not supported: ranked playlists, matchmaking without a [server](#online), and keeping a match going when its host crashes or loses the connection.
 
 <a id="requirements" href="#requirements"><img src="docs/images/readme/h-requirements.svg" alt="Requirements" height="56"></a>
 
@@ -48,7 +46,7 @@ Not supported: ranked playlists, matchmaking without a [server](#online), and ke
 <a id="install" href="#install"><img src="docs/images/readme/h-install.svg" alt="Install" height="56"></a>
 
 1. **Download** it for your system from the [releases](../../releases/latest), and extract it anywhere.
-2. **Install**: start `mw2-launcher`, choose INSTALL GAME and pick your ISO. The game is copied into `game/` and updated to title update 6.
+2. **Install**: start `mw2-launcher`, choose INSTALL GAME and pick your ISO. The game is copied into `game/` and updated to title update 6, then a quick setup picks fullscreen and a resolution for your screen, and asks how to play online.
 3. **Play**: PLAY CAMPAIGN or PLAY MULTIPLAYER. (`mw2-sp` and `mw2-mp` start the game directly.)
 
 <a id="launcher" href="#launcher"><img src="docs/images/readme/h-launcher.svg" alt="The launcher" height="56"></a>
@@ -58,8 +56,8 @@ Not supported: ranked playlists, matchmaking without a [server](#online), and ke
 | **PROFILES** | rename yourself or switch profile; set the multiplayer rank and prestige; unlock everything; open the campaign's and Special Ops' missions |
 | **GRAPHICS** | fullscreen, aspect ratio, resolution, stretching, antialiasing, texture filtering, shadows, frame rate limit and field of view (below) |
 | **NETWORK** | how the multiplayer reaches other players: NONE (this PC only), LAN, SERVER or STEAM ([below](#online)) |
-| **MAPS** *(beta)* | ADD MAP converts a map made for the PC game (IW4x). It then shows in a private match under BONUS MAPS. PC GAME points at your copy of the PC game, which such maps borrow pictures and sounds from; it is found on Steam by itself. Some maps don't convert yet, and some that do don't play. |
-| **MODS** | installs a curated mod (BROWSE), adds one from its zip file or web address, and turns mods on or off; online, a copy with mods plays only with players who have the same ones ([docs/mods.md](docs/mods.md)) |
+| **MAPS** *(beta)* | adds a map made for the PC game ([below](#mods)) |
+| **MODS** | installs a curated mod (BROWSE), adds one from its zip file or web address, and turns mods on or off ([below](#mods)) |
 | **CHECK FOR UPDATES** | installs a newer release over this one |
 | **REPORT A BUG** | runs the game once with its log kept, writes a report and opens a new issue with your system filled in |
 
@@ -75,22 +73,19 @@ Not supported: ranked playlists, matchmaking without a [server](#online), and ke
 | FPS LIMIT | 60 | higher, or none |
 | FOV | 65 | up to 120 |
 
-<a id="keyboard" href="#keyboard"><img src="docs/images/readme/h-keyboard.svg" alt="Keyboard" height="56"></a>
+<a id="mods" href="#mods"><img src="docs/images/readme/h-mods.svg" alt="Maps and mods" height="56"></a>
 
-| Key | Does |
-|---|---|
-| arrows, `Enter`, `Esc` | d-pad, Start, Back |
-| `Z` `X` `C` `V` | A B X Y |
-| `Q` `E` | bumpers |
-| `F8` | fullscreen |
-| `F6` | invite friends |
-| `Home` | the guide (the controller's Guide button): what you are playing, friends, quit |
+**Maps** *(beta)*. MAPS → ADD MAP converts a map made for the PC game (IW4x); it then shows in a private match under BONUS MAPS. Such maps borrow pictures and sounds from your copy of the PC game, which the launcher finds on Steam by itself (PC GAME). Some maps don't convert yet, and some that do don't play.
+
+**Bots.** The game never had bots in multiplayer; the Bot Warfare mod adds them, and they play offline. Download its Xbox 360 build from [CoD Xenon's releases](https://github.com/codxenon/iw4-bot-warfare-xenon/releases), add the zip as it is under MODS → ADD FROM FILE, and set it to ENABLED MP. Host a SYSTEM LINK game (split screen holds four players at most) and open its menu with d-pad down.
+
+**Mods.** Mods made for CoD Xe on the Xbox 360 are added the same way, from their zip. Online, a copy with mods plays only with players who have the same ones. To make one: [docs/mods.md](docs/mods.md).
 
 <a id="online" href="#online"><img src="docs/images/readme/h-online.svg" alt="Online" height="56"></a>
 
 Everyone runs `mw2-mp` from the same release, with the same NETWORK chosen in the launcher.
 
-**Steam.** With Steam running, the game shows as *Spacewar*. SYSTEM LINK lists the games every Steam player hosts, worldwide, and anyone can join yours. For a game among friends, host PLAY ONLINE → PRIVATE MATCH and choose *Invite friends* (or press `F6`): it lists your Steam friends who are playing. Your friend accepts in Steam's chat while their game is running. Other players see your Steam name. Without Steam running, it plays as LAN.
+**Steam.** With Steam running, the game shows as *Spacewar*. SYSTEM LINK lists the games every Steam player hosts, worldwide, and anyone can join yours; FIND GAME finds a match among them. For a game among friends, host PLAY ONLINE → PRIVATE MATCH and choose *Invite friends* (or press `F6`): it lists your Steam friends who are playing. Your friend accepts in Steam's chat while their game is running. Other players see your Steam name. Without Steam running, it plays as LAN.
 
 **Server.** Everyone on the same server sees each other's games in SYSTEM LINK, can join each other's private matches, and finds games together with FIND GAME, from anywhere. Whoever hosts a match plays in it. Enter the server's address and password under NETWORK; nobody but the server's owner needs to open a port. To run one, see [docs/relay.md](docs/relay.md).
 

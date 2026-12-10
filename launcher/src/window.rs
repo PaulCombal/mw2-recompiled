@@ -129,6 +129,11 @@ pub enum Action {
     PlayAnyway,
     DriverBack,
     DriverPage,
+    // The quick setup after the first install: the picture, then the network.
+    SetupNext,
+    SetupSkip,
+    SetupBack,
+    SetupDone,
 }
 
 // More than any screen has, so that a screen's list never moves while it is filled.
@@ -688,6 +693,9 @@ struct App {
     driver_warned: Action,     // shaders cannot be compiled ahead: what to start past the question
     driver_device: Vec<u8>,    // and the shaders' device it starts with
     driver_card: driver::Card, // that device
+    first_install: bool,       // the install running is the first, onto a launcher never set up
+    setup_step: u8,            // the quick setup's step shown, 1 or 2; 0 when none
+    setup_screen: (u32, u32),  // the screen it read, in pixels; 0x0 when it could not
     recording_since: Instant,
     game_checked: Instant,
     focus: i32,
@@ -747,6 +755,9 @@ impl App {
             driver_warned: Action::None,
             driver_device: Vec::new(),
             driver_card: driver::Card::default(),
+            first_install: false,
+            setup_step: 0,
+            setup_screen: (0, 0),
             recording_since: now,
             game_checked: now,
             focus: 0,
@@ -859,9 +870,67 @@ impl App {
     }
 
     fn install(&mut self, from: PathBuf, update: PathBuf) {
+        // The first: no game yet, and nothing of the picture or the network ever set. Its
+        // end opens the quick setup.
+        self.first_install = !self.playable() && !settings::picture_or_network_set();
         self.message.clear();
         self.job = Some(install_job(from, update));
         self.focus = 0;
+    }
+
+    // The quick setup's first step, with fullscreen and the resolution set for the screen
+    // the window is on (settings::suited). A screen that cannot be read leaves the console's
+    // picture and goes to the network.
+    fn start_quick_setup(&mut self) {
+        self.setup_screen = (0, 0);
+        // SAFETY: the window, alive; SDL's own mode, or null.
+        unsafe {
+            let mode = sdl::SDL_GetDesktopDisplayMode(sdl::SDL_GetDisplayForWindow(self.window));
+            if !mode.is_null() {
+                let density = if (*mode).pixel_density > 0.0 { (*mode).pixel_density } else { 1.0 };
+                self.setup_screen =
+                    (((*mode).w as f32 * density).round() as u32, ((*mode).h as f32 * density).round() as u32);
+            }
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some((w, h)) = std::env::var("MW2_SETUP_SCREEN").ok().and_then(|size| {
+            let (w, h) = size.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        }) {
+            self.setup_screen = (w, h);
+        }
+        let suited = settings::suited(self.setup_screen.0, self.setup_screen.1);
+        if let Some((ratio, row)) = suited {
+            settings::set_fullscreen(true);
+            settings::set_resolution(ratio, row);
+        }
+        self.setup_step = if suited.is_some() { 1 } else { 2 };
+        self.message.clear();
+        self.message_is_error = false;
+        // On NEXT, or the second step's DONE, so that choosing straight away takes what was
+        // picked.
+        self.focus = if suited.is_some() { 3 } else { 1 };
+        self.focus_placed = true;
+    }
+
+    // Whether the quick setup has its first step: a screen read that a row fits.
+    fn setup_has_picture(&self) -> bool {
+        settings::suited(self.setup_screen.0, self.setup_screen.1).is_some()
+    }
+
+    // Out of the quick setup, to the shaders the install would have gone on to.
+    fn end_quick_setup(&mut self) {
+        self.setup_step = 0;
+        self.first_install = false;
+        self.focus_placed = false;
+        // A setup that wrote nothing, no step for the picture and NONE kept, writes the
+        // console's window, so that a later install does not offer it again.
+        if !settings::picture_or_network_set() {
+            settings::set_fullscreen(false);
+        }
+        if self.playable() {
+            self.compile(Action::None, Vec::new());
+        }
     }
 
     // Every shader of the game compiled for this computer, if they are not yet
@@ -1032,6 +1101,29 @@ impl App {
                     driver::open(page);
                 }
             }
+            Action::SetupNext => {
+                self.setup_step = 2;
+                // On DONE: a second press leaves the network as it is.
+                self.focus = 1;
+                self.focus_placed = true;
+            }
+            Action::SetupBack => {
+                if self.setup_has_picture() {
+                    self.setup_step = 1;
+                    self.focus = 3;
+                    self.focus_placed = true;
+                }
+            }
+            Action::SetupSkip => {
+                // The console's picture, written, so that the setup is not offered again, and
+                // the multiplayer on this computer only, as SKIP SETUP says: a network chosen
+                // on the second step and gone BACK from is not kept.
+                settings::set_fullscreen(false);
+                settings::set_resolution(settings::Ratio::Wide, 0);
+                settings::set_network(settings::Network::None);
+                self.end_quick_setup();
+            }
+            Action::SetupDone => self.end_quick_setup(),
             Action::NextPlayer => self.player = (self.player + 1) % self.players.len(),
             Action::Fullscreen => settings::set_fullscreen(!settings::fullscreen()),
             Action::Stretch => settings::set_stretch(!settings::stretch()),
@@ -1871,6 +1963,105 @@ impl App {
         entries
     }
 
+    // The quick setup after the first install: the picture, then the network.
+    fn quick_setup_entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
+        if self.setup_step == 1 {
+            const HEADING: &str = "QUICK SETUP 1 OF 2: THE PICTURE";
+            let fullscreen = settings::fullscreen();
+            let ratio = settings::aspect_ratio();
+            let resolution = resolution_name(settings::current_resolution());
+            let (width, height) = self.setup_screen;
+            let picked = cat!(
+                "Your screen is ",
+                number(width),
+                "x",
+                number(height),
+                ". The game starts ",
+                if fullscreen { "fullscreen" } else { "in a window" },
+                ", drawn at ",
+                resolution,
+                " in ",
+                ratio_name(ratio),
+                ".\n\n"
+            );
+            const LATER: &str = "\n\nGRAPHICS has larger resolutions, which are sharper and need a faster graphics \
+                                 card, and the rest: antialiasing, shadows, the frame rate and the field of view. \
+                                 While playing, F8 switches between fullscreen and a window.";
+            entries.push(Entry::new(
+                Action::Fullscreen,
+                cat!("FULLSCREEN ", if fullscreen { "ON" } else { "OFF" }),
+                HEADING,
+                cat!(picked, "Choose to switch between fullscreen and a window.", LATER),
+            ));
+            entries.push(Entry::new(
+                Action::AspectRatio,
+                cat!("ASPECT RATIO ", ratio_name(ratio)),
+                HEADING,
+                cat!(picked, "Choose to go to the next shape: 16:9, 16:10, 4:3, 21:9, 32:9.", LATER),
+            ));
+            entries.push(Entry::new(
+                Action::Resolution,
+                cat!("RESOLUTION ", resolution),
+                HEADING,
+                cat!(picked, "Left and right change it.", LATER),
+            ));
+            let mut next = Entry::new(Action::SetupNext, "NEXT", HEADING, cat!(picked, "Next: playing online.", LATER));
+            next.shown.rule_above = true;
+            entries.push(next);
+            entries.push(Entry::new(
+                Action::SetupSkip,
+                "SKIP SETUP",
+                HEADING,
+                "Keeps the console's picture, 1280x720 in a window, and plays the multiplayer on this computer only.\n\n\
+                 GRAPHICS and NETWORK change them any time.",
+            ));
+            return entries;
+        }
+        const HEADING: &str = "QUICK SETUP 2 OF 2: PLAYING ONLINE";
+        let network = settings::current_network();
+        let about: &str = match network {
+            settings::Network::None => {
+                "NONE: the multiplayer plays on this computer only, in split screen. Nothing goes online."
+            }
+            settings::Network::Lan => "LAN: SYSTEM LINK finds the games on your home network.",
+            settings::Network::Server => {
+                "SERVER: a server someone runs for their group, where everyone on it plays together and FIND GAME \
+                 finds public matches. Type its address and password under NETWORK."
+            }
+            settings::Network::Steam => {
+                "STEAM: friends join through Steam invites, and FIND GAME finds public matches. Steam must be \
+                 running; anyone on Steam can join the games you host."
+            }
+        };
+        entries.push(Entry::new(
+            Action::NextNetwork,
+            cat!("NETWORK ", network_name(network)),
+            HEADING,
+            cat!(
+                about,
+                "\n\nChoose to go to the next: NONE, LAN, SERVER, STEAM. Everyone plays on the same one to meet. \
+                 NETWORK changes it any time."
+            ),
+        ));
+        let mut done = Entry::new(
+            Action::SetupDone,
+            "DONE",
+            HEADING,
+            cat!(
+                "The multiplayer plays on ",
+                network_name(network),
+                ". The game's shaders are compiled next, once, and then it is ready to play."
+            ),
+        );
+        done.shown.rule_above = true;
+        entries.push(done);
+        if self.setup_has_picture() {
+            entries.push(Entry::new(Action::SetupBack, "BACK", HEADING, "Back to the picture."));
+        }
+        entries
+    }
+
     // The network screen.
     fn network_entries(&self) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
@@ -2592,8 +2783,12 @@ impl App {
             self.state = setup::state();
             sound::load();
             self.focus_placed = false;
-            // Then every shader of the game, while the player is here.
-            if result == Outcome::Done {
+            // Then every shader of the game, while the player is here, past the quick setup
+            // after a first install: the resolution it picks is one the shaders are
+            // compiled for.
+            if result == Outcome::Done && self.first_install && self.playable() {
+                self.start_quick_setup();
+            } else if result == Outcome::Done {
                 self.compile(Action::None, Vec::new());
             }
         }
@@ -2687,6 +2882,9 @@ impl App {
             };
             add(&mut entries, Action::Cancel, "CANCEL", true, heading, Vec::new());
             return entries;
+        }
+        if self.setup_step != 0 {
+            return self.quick_setup_entries();
         }
         if self.profile_screen {
             return self.profile_entries();
@@ -2991,6 +3189,12 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
         if then != Action::None && app.playable() {
             app.compile(then, device);
         }
+        // In a diagnostics build, MW2_QUICK_SETUP=1 opens the quick setup at the start, as
+        // a first install's end does; MW2_SETUP_SCREEN=<w>x<h> stands in for the screen.
+        #[cfg(feature = "diagnostics")]
+        if app.job.is_none() && std::env::var("MW2_QUICK_SETUP").is_ok_and(|value| value == "1") {
+            app.start_quick_setup();
+        }
         while !app.quit {
             let was_typing = app.typing;
             let mut event: sdl::SDL_Event = std::mem::zeroed();
@@ -3009,7 +3213,12 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 }
                 // A disc image dropped on the window installs from it; while the update
                 // is what is asked for, the file is the update.
-                if kind == sdl::SDL_EVENT_DROP_FILE && !event.drop.data.is_null() && !app.dialog_open {
+                // Not during the quick setup, which follows an install just made.
+                if kind == sdl::SDL_EVENT_DROP_FILE
+                    && !event.drop.data.is_null()
+                    && !app.dialog_open
+                    && app.setup_step == 0
+                {
                     let path = CStr::from_ptr(event.drop.data).to_bytes().to_vec();
                     // On the mods screen, a mod's archive to add.
                     if app.mods_screen {
@@ -3074,6 +3283,11 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 if let Some(job) = &app.job {
                     job.cancel();
                 }
+            } else if app.setup_step == 2 && app.setup_has_picture() && input.pressed(&BACK, false) {
+                sound::play(Clip::Click);
+                app.act(Action::SetupBack);
+                input.end_frame();
+                continue;
             } else if app.driver_warned != Action::None && input.pressed(&BACK, false) {
                 sound::play(Clip::Click);
                 app.act(Action::DriverBack);
@@ -3110,7 +3324,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             frame.focus = app.focus;
             let current = &entries[app.focus as usize];
             frame.heading = current.heading.clone();
-            if app.network_screen {
+            if app.network_screen || app.setup_step == 2 {
                 // Every network, the one the multiplayer plays on marked, and what it allows.
                 let network = settings::current_network();
                 frame.cards = NETWORKS
@@ -3266,7 +3480,8 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 || app.graphics_screen
                 || app.network_screen
                 || app.maps_screen
-                || app.mods_screen;
+                || app.mods_screen
+                || (app.setup_step == 2 && app.setup_has_picture());
             frame.hint = if app.recording {
                 Vec::new()
             } else if screen {
@@ -3323,7 +3538,11 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             let steps = steps_of(current.action);
             if let Some(steps) = &steps {
                 frame.slider = steps.kept as f32 / (steps.values.len() - 1) as f32;
-                frame.hint = b"LEFT AND RIGHT TO CHANGE, ESC OR (B) TO GO BACK".to_vec();
+                frame.hint = if app.setup_step == 1 {
+                    b"LEFT AND RIGHT TO CHANGE".to_vec()
+                } else {
+                    b"LEFT AND RIGHT TO CHANGE, ESC OR (B) TO GO BACK".to_vec()
+                };
             }
             if current.action == Action::Fov {
                 let range = settings::WIDEST_FOV - settings::CONSOLE_FOV;
