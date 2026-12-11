@@ -5,6 +5,13 @@
 //                                     applied, the flat image written
 //   cargo xtask recompile [options]   and the guest code recompiled to Rust
 //   cargo xtask build     [options]   and the game, the launcher and the tools built
+//   cargo xtask run <scenario> ...    the game run as a check or a measurement (run.rs)
+//   cargo xtask image <question> ...  questions about the guest image (image.rs)
+//   cargo xtask make <file> ...       a source file made from outside the repository (make.rs)
+//   cargo xtask shaders <question>    shader microcode offline: extracted, shown, surveyed (shaders.rs)
+//   cargo xtask report <kind> ...     what a run left, read: flash hunts, traces, profiles (report.rs)
+//   cargo xtask renderdoc <what> ...  RenderDoc around the game and Xenia (renderdoc.rs)
+//   cargo xtask close-window [--net] <id>  a window closed as by its close button (x11.rs)
 //
 // Each step does only what is not done yet, but the recompilation, which runs every
 // time unless --keep-generated. Run from the repository's root (cargo finds the alias
@@ -13,7 +20,17 @@
 mod check_hooks;
 mod disc;
 mod generate;
+mod image;
+mod make;
+mod online;
+mod pattern;
+mod renderdoc;
+mod replay;
+mod report;
+mod run;
+mod shaders;
 mod title_table;
+mod x11;
 
 use std::fs;
 use std::io::Write;
@@ -23,6 +40,13 @@ use std::process::{Command, ExitCode, Stdio};
 type Result<T = ()> = std::result::Result<T, String>;
 
 const USAGE: &str = "usage: cargo xtask <prepare|recompile|build> [options]
+       cargo xtask run <scenario> [options]   (cargo xtask run alone lists them)
+       cargo xtask image <question> [options] (cargo xtask image alone lists them)
+       cargo xtask make <file> [arguments]    (cargo xtask make alone lists them)
+       cargo xtask shaders <question>         (cargo xtask shaders alone lists them)
+       cargo xtask report <kind> [arguments]  (cargo xtask report alone lists them)
+       cargo xtask renderdoc <what> [...]     (cargo xtask renderdoc alone lists them)
+       cargo xtask close-window [--net] <window id>
 
   --title sp|mp          sp (default): default.xex, the campaign and special ops;
                          mp: default_mp.xex, the multiplayer
@@ -129,7 +153,7 @@ fn parse() -> Result<Options> {
     Ok(options)
 }
 
-// One title and version's files, as tools/title.py names them.
+// One title and version's files.
 struct Title {
     name: String,
     version: &'static str,
@@ -144,13 +168,17 @@ struct Title {
 
 impl Title {
     fn new(options: &Options) -> Title {
-        let mp = options.title == "mp";
+        Title::of(&options.title, options.tu0)
+    }
+
+    fn of(name: &str, tu0: bool) -> Title {
+        let mp = name == "mp";
         let (toml, tables, ppc) = if mp {
             ("MW2MP.toml", "config/mw2mp_switch_tables.toml", "ppc_mp")
         } else {
             ("MW2.toml", "config/mw2_switch_tables.toml", "ppc")
         };
-        let (version, folder, toml, tables, ppc) = if options.tu0 {
+        let (version, folder, toml, tables, ppc) = if tu0 {
             (
                 "tu0",
                 DISC,
@@ -162,7 +190,7 @@ impl Title {
             ("tu6", "mw2", toml.into(), tables.into(), ppc.into())
         };
         Title {
-            name: options.title.clone(),
+            name: name.into(),
             version,
             folder,
             xex: if mp { "default_mp.xex" } else { "default.xex" },
@@ -684,6 +712,28 @@ fn build(options: &Options, title: &Title) -> Result {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "run") {
+        return run::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "image") {
+        return image::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "make") {
+        return make::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "shaders") {
+        return shaders::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "report") {
+        return report::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "renderdoc") {
+        return renderdoc::main(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "close-window") {
+        return x11::main(args[1..].to_vec());
+    }
     let options = match parse() {
         Ok(options) => options,
         Err(message) => {
@@ -697,10 +747,9 @@ fn main() -> ExitCode {
         if options.windows && !options.llvm_mingw.as_deref().is_some_and(|dir| Path::new(dir).is_dir()) {
             return Err("--windows needs --llvm-mingw <llvm-mingw folder> (or LLVM_MINGW)".into());
         }
-        // What the tools the build runs take the title from (tools/title.py).
+        // What the launcher's build.rs takes the version from.
         // SAFETY: nothing else runs yet.
         unsafe {
-            std::env::set_var("MW2_TITLE", &title.name);
             std::env::set_var("MW2_VERSION", title.version);
         }
         prepare(&options, &title)?;

@@ -484,7 +484,7 @@ fn player_wanted() -> bool {
     false
 }
 
-// A flash hunt (MW2_FLASH_HUNT, tools/flash_hunt.sh) takes the pad's Y as its mark,
+// A flash hunt (MW2_FLASH_HUNT, cargo xtask run flash-hunt) takes the pad's Y as its mark,
 // because reaching for F7 mid-fight is not going to happen. The title does not see it: Y
 // switches weapon, and the switch would change the very frames the mark keeps. A stutter
 // hunt (MW2_STUTTERS) marks a hitch with it the same way.

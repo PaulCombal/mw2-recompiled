@@ -15,8 +15,8 @@ translation.
 | Resource interface | `shaders/src/shader/bindings.rs` |
 | The SPIR-V run against Xenia's results | `shaders/evaluate.py`: small programs translated (`shaders/evaluate_dump.rs`) and run by an interpreter (the clamped ops at their edges, what a switched-off instruction leaves, arena reads past the buffer's end) |
 | Offline translator | `shaders/translate_shader.rs` (the `translate-shader` binary of the `mw2-shaders` crate) |
-| Disassembler | `tools/xenos_shader.py` (control flow), `tools/xenos_isa.py` (ALU and fetch) |
-| Fastfile extractor | `tools/extract_shaders.py` |
+| Disassembler | `cargo xtask shaders show` and `survey` (`xtask/src/shaders.rs`) |
+| Fastfile extractor | `cargo xtask shaders extract` |
 
 ## One translator
 
@@ -62,7 +62,7 @@ and the window's backdrop shaders as `builtin_backdrop_vertex.spv` and
 
 ## Shaders in the fastfiles
 
-`tools/extract_shaders.py` recovers the programs offline from the fastfiles,
+`cargo xtask shaders extract` recovers the programs offline from the fastfiles,
 for testing the translator against the whole corpus without running the game.
 
 - A fastfile is `IWffu100` followed by one zlib stream.
@@ -318,9 +318,9 @@ for `setp_clr`: its `kSetpClr` case stores false without setting
 instructions predicated alike, a later predicated instruction still runs on
 the predicate read before the `setp_clr`. The translator does not copy that:
 it is a deviation from Xenia, named here, and contradicts Xenia's own
-comment that the predicate "may be different" after a `setp`. No shader in
-`diagnosis/` has a predicated instruction after a `setp_clr` in such a region
-(470 of 192,624 programs use `setp_clr` at all). The evaluation rig holds the
+comment that the predicate "may be different" after a `setp`. Of the 192,624
+programs gathered from the game, 470 use `setp_clr` and none has a predicated
+instruction after it in such a region. The evaluation rig holds the
 translator's rule.
 
 The clamped and floored reciprocals and logarithm follow Xenia's

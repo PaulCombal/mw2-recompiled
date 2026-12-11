@@ -69,7 +69,7 @@ pub mod subgroup_check;
 // The renderer whole (renderer.rs), its frames, submissions and occlusion queries
 // (renderer_frame.rs), the switches that look at a frame and the report
 // (renderer_diagnostics.rs), and MW2_TIME_PASSES (renderer_passtime.rs); the draw itself
-// is renderer_draw.rs's. tools/replay_diff.py holds two builds of it to each other on one
+// is renderer_draw.rs's. cargo xtask run replay-diff holds two builds of it to each other on one
 // GPU capture.
 pub mod renderer;
 pub mod renderer_diagnostics;

@@ -255,3 +255,53 @@ pub fn start_next_title() {
         Err(error) => show_error(&format!("cannot start {}: {error}", path.to_string_lossy())),
     }
 }
+
+// The launcher's answer to whether a newer release than this one is out: the version
+// when one is, None when not, or not known (yet).
+#[cfg(mw2_title_mp)]
+static NEWER: Mutex<Option<CString>> = Mutex::new(None);
+
+/// Asks the launcher beside this executable, on a thread of its own, whether a newer
+/// release than this build is out (mw2-launcher --newest, which looks at most once a
+/// day). A build nobody released asks nothing. The answer, when it comes, is newer_release's.
+#[cfg(mw2_title_mp)]
+pub fn ask_for_newer_release() {
+    if crate::runtime::version::RELEASE.is_empty() {
+        return;
+    }
+    let Ok(launcher) = std::path::absolute(LAUNCHER) else { return };
+    if !launcher.is_file() {
+        log_info!("update: %s is not here to ask for a newer release", c_text(LAUNCHER).as_c_str());
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("newest release".into()).spawn(move || {
+        let path = c_path(&launcher);
+        let answer = match spawn::output(&[&path, c"--newest"]) {
+            Ok(printed) => printed,
+            Err(error) => {
+                log_warn!("update: cannot ask %s: %s", path.as_c_str(), c_text(error).as_c_str());
+                return;
+            }
+        };
+        let line = answer.split(|&byte| byte == b'\n').next().unwrap_or_default();
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let shown = c_text(line);
+        match line.strip_prefix(b"newer ") {
+            Some(version) if !version.is_empty() => {
+                let version = c_text(version);
+                log_info!("update: %s is out; Find Game is refused until this copy is updated", version.as_c_str());
+                *NEWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(version);
+            }
+            _ => log_info!("update: the launcher answers \"%s\"", shown.as_c_str()),
+        }
+    });
+    if spawned.is_err() {
+        log_warn!("update: cannot start the thread that asks for a newer release");
+    }
+}
+
+/// The newer release the launcher found, if it found one.
+#[cfg(mw2_title_mp)]
+pub fn newer_release() -> Option<CString> {
+    NEWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}

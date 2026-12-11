@@ -14,11 +14,50 @@ use crate::shader::{Translation, translate};
 use ash::vk;
 use std::ffi::c_void;
 
-/// Where a player's copy keeps the pipeline cache the launcher fills, beside game/ and
-/// saves/: one for each way the shaders are translated (`scaled`, as build takes it), so
-/// that a player who goes back to a resolution finds its cache still there.
+/// The folder of a player's copy, beside game/ and saves/, where the game and the
+/// launcher keep what saves them work and can be made again: the pipeline cache and its
+/// marker, and the launcher's last look at the newest release (update.rs).
+pub const CACHE_FOLDER: &str = "cache";
+
+// Up to v0.9.6 the pipeline caches and markers were in shaders/. A copy updated from one
+// keeps them: each scale's cache and marker are moved to cache/ together, unless cache/
+// has either of them already (a marker describes its own cache only), and shaders/ goes
+// once empty. Only these files move, never the folder: a development run works in the
+// source tree, where shaders/ is this crate.
+const FORMER: [[&str; 2]; 2] = [["pipelines.bin", "compiled.txt"], ["pipelines-scaled.bin", "compiled-scaled.txt"]];
+
+/// Moves what an older release left in shaders/ to cache/, once a run, in the folder the
+/// run works in: cache_file and marker::marker_file do it before naming a file.
+pub fn move_former_cache() {
+    static MOVED: std::sync::Once = std::sync::Once::new();
+    MOVED.call_once(|| {
+        let former = std::path::Path::new("shaders");
+        let cache = std::path::Path::new(CACHE_FOLDER);
+        let mut moved = false;
+        for pair in FORMER {
+            if pair.iter().any(|name| cache.join(name).exists()) || !pair.iter().any(|name| former.join(name).is_file()) {
+                continue;
+            }
+            let _ = std::fs::create_dir_all(cache);
+            for name in pair {
+                if former.join(name).is_file() {
+                    moved |= std::fs::rename(former.join(name), cache.join(name)).is_ok();
+                }
+            }
+        }
+        if moved {
+            // Not removed when anything else is in it.
+            let _ = std::fs::remove_dir(former);
+        }
+    });
+}
+
+/// Where a player's copy keeps the pipeline cache the launcher fills (CACHE_FOLDER): one
+/// for each way the shaders are translated (`scaled`, as build takes it), so that a
+/// player who goes back to a resolution finds its cache still there.
 pub fn cache_file(scaled: bool) -> &'static str {
-    if scaled { "shaders/pipelines-scaled.bin" } else { "shaders/pipelines.bin" }
+    move_former_cache();
+    if scaled { "cache/pipelines-scaled.bin" } else { "cache/pipelines.bin" }
 }
 
 /// What this build's shaders come out as: a SHA-256 build.rs takes of the sources that

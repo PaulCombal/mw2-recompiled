@@ -9,6 +9,9 @@
 //     mw2-launcher --play campaign|multiplayer [--device <id>]
 //                                                   the window, which compiles the shaders
 //                                                   if they need it and starts that game
+//     mw2-launcher --newest                         whether a newer release is out, for the
+//                                                   game: "newer <version>", "current" or
+//                                                   "unknown" (update.rs's newest_answer)
 //
 // With no <disc>, --install brings the install already in game/ up to date. The game
 // starts the launcher with --play when the shaders compiled for it no longer fit
@@ -326,6 +329,20 @@ fn attach_console() {
 /// The launcher's main, with the C runtime's own arguments.
 pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
     let arguments = arguments(argc, argv);
+    // The game's question, answered on the standard output the game reads: no console
+    // taken over, and nothing else the launcher does at its start, such as clearing what
+    // an update in progress keeps in update/.
+    if arguments.len() == 1 && arguments[0].as_encoded_bytes() == b"--newest" {
+        // SAFETY: SDL's own string, or null.
+        unsafe {
+            let base = sdl::SDL_GetBasePath();
+            if !base.is_null() {
+                let _ = std::env::set_current_dir(path_of(CStr::from_ptr(base).to_bytes()));
+            }
+        }
+        out(format!("{}\n", update::newest_answer()).as_bytes());
+        return 0;
+    }
     #[cfg(windows)]
     if !arguments.is_empty() {
         attach_console();
@@ -400,13 +417,8 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
     }
 
     // What the last update left behind goes, now that the launcher it replaced has ended.
-    let (updated, former) = update::finish_last();
+    let updated = update::finish_last();
     settings::load();
-    // A release built with one online service updated to this one, which has them all:
-    // the network stays the one that release had.
-    if !former.is_empty() && settings::current_network() == settings::Network::None {
-        settings::set_network(if former == "steam" { settings::Network::Steam } else { settings::Network::Lan });
-    }
     if !arguments.is_empty() && play == Action::None {
         if usage {
             // SAFETY: the C runtime's first argument, the program as it was started.

@@ -11,17 +11,17 @@ become Vulkan work is covered in [rendering.md](rendering.md).
 ## The library
 
 In the campaign executable the library spans `820B6098..820D4C54`: 281
-functions, with 101 entry points called from 228 engine sites
-(`tools/d3d_region.py`; `tools/classify_d3d.py` lists the device fields each
-entry point touches). It is not inlined, so any entry point can be hooked on its
-own with `guest_hook!`. The multiplayer contains the same build at other
+functions, with 101 entry points called from 228 engine sites, found from the
+engine's calls into that span in title update 6. It is not inlined, so any entry
+point can be hooked on its own with `guest_hook!`. The multiplayer contains the same build at other
 addresses. Device offsets: `+10548` render-state shadow, `+13520/13524/13528`
 command buffer base/cursor/end, `+10896` arena progress block, `+13596`
 `D3DRS_PRESENTINTERVAL`.
 
 The engine reads fields of D3D resource objects itself; texture headers, for
-example, are built in the title's own memory (`tools/resource_audit.py`).
-Resource creation must therefore keep running the title's code. A host backend
+example, are built in the title's own memory: of the 23 engine sites handed a
+resource, 12 read its fields in the same function. Resource creation must
+therefore keep running the title's code. A host backend
 can adopt the guest structs but cannot replace them.
 
 | Hook (`title.toml`) | Campaign | MP | Purpose |

@@ -118,7 +118,7 @@ the title writes the height twice a frame and a read from outside sees both valu
 
 | switch | effect |
 |---|---|
-| `MW2_DUMP_SHADERS=<dir>` | every distinct shader's microcode, for `tools/xenos_shader.py` and `translate-shader`; and the built-in shaders as SPIR-V, for `spirv-val`: the window's backdrop (`builtin_backdrop_vertex.spv`, `builtin_backdrop_pixel.spv`), the display's colour table (`builtin_display_table.spv`) and the drawn depth resolve's (`builtin_drawn_resolve_cover_vertex.spv`, `builtin_drawn_resolve_fetch_depth.spv`), each when it is first made |
+| `MW2_DUMP_SHADERS=<dir>` | every distinct shader's microcode, for `cargo xtask shaders show` and `translate-shader`; and the built-in shaders as SPIR-V, for `spirv-val`: the window's backdrop (`builtin_backdrop_vertex.spv`, `builtin_backdrop_pixel.spv`), the display's colour table (`builtin_display_table.spv`) and the drawn depth resolve's (`builtin_drawn_resolve_cover_vertex.spv`, `builtin_drawn_resolve_fetch_depth.spv`), each when it is first made |
 | `MW2_DUMP_TEXTURES=<dir>` | every distinct bound texture, untiled, as PNM with each mip level, its fetch constant logged. A volume's guest bytes are written too; `MW2_DUMP_TEXTURES_AFTER=<seconds>` starts later, since a streamed texture is empty at its first bind |
 | `MW2_CHECK_TEXTURE_WATCH=1` | every answer the texture cache's memo of the write watch gives without walking the texture's pages ([textures.md](textures.md)) is followed by the walk, and a disagreement whose groups' counts have not moved is logged |
 | `MW2_CHECK_TEXTURE_PARTS=1` | every re-read in parts ([textures.md](textures.md#read-again-in-parts)) is followed by a whole read: the report counts the parts whose bytes differ with none of their pages written since (missed by the watch; each logged), those written after their read, and the bytes the copy's regions put elsewhere than the parts' bytes say, worked out from the regions as the Vulkan specification addresses a copy |
@@ -139,7 +139,7 @@ the title writes the height twice a frame and a read from outside sees both valu
 | `MW2_ANISOTROPY=<2, 4, 8 or 16>` | R | the anisotropic filtering every mipmapped texture gets at least: the title's `r_texFilterAnisoMin`, the PC game's setting, registered with it as its default. Unset or 1 is the console's, 1:1 to 4:1 as each material asks. The launcher's ANISOTROPY entry sets it in the settings file ([rendering.md](rendering.md#anisotropic-filtering)) |
 | `MW2_ARENA_MB=<n>` | R | the upload arena for constants, vertices and indices, shared by the frame slots (512) |
 | `MW2_TEXTURE_BUDGET_MB=<n>` | R | the texture cache's budget, past which it lets go of what has not been bound lately, even textures whose memory is unchanged (default half the device-local memory, within 256 MB to 2 GB) |
-| `MW2_PIPELINE_CACHE=<file>` | R | keeps the driver's compiled pipelines across runs, in place of a player's `shaders/pipelines.bin` or `pipelines-scaled.bin` |
+| `MW2_PIPELINE_CACHE=<file>` | R | keeps the driver's compiled pipelines across runs, in place of a player's `cache/pipelines.bin` or `pipelines-scaled.bin` |
 | `MW2_SHADER_CACHE=<file>` | R | records every pipeline a run needed and builds them at the next start-up |
 | `MW2_NO_PIPELINE_LIBRARIES=1` | R | builds each pipeline whole at its first draw instead of linking it from shaders compiled at load ([rendering.md](rendering.md)) |
 | `MW2_TRACE_SHADER_LOADS=1` | | each shader handed over at load (a pixel shader as it is made, a vertex shader once D3D binds it: "made" and "bound"), each distinct shader the command stream loads (an `IM_LOAD_IMMEDIATE` at address 0), and each the renderer builds at a draw ("shader drawn"), with its hash |
@@ -183,7 +183,7 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 | `MW2_FAKE_FORMAT_UNSUPPORTED=<VkFormat>[:<hex>],...` | the listed formats (VkFormat numbers) lose every feature, or with `:<hex>` those VkFormatFeatureFlags bits (`37:1000`: R8G8B8A8 not filterable), to the renderer's checks and fallbacks (docs/textures.md, docs/rendering.md); not to the depth format's choice (`shaders/src/shader_build.rs`, hashed into the shader build's id) |
 | `MW2_SUBGROUP_CHECK=1\|2` | at the renderer's start, draws 10^6 one-to-three-pixel triangles, each its own draw, and says whether a subgroup of pixel invocations ever held two draws, which the pixel shaders' record relies on (docs/shaders.md), then runs its control, every triangle in one draw, and passes only where the control shows the device puts several triangles in one subgroup (else no verdict: the check could not fail there); `2` runs the control alone |
 | `MW2_CAPTURE_GPU=<dir>:<after presents>:<presents>` | records the GPU's input into `<dir>`, from the batch where the command processor has met that many swap packets for that many more: a snapshot of memory and of the command processor, the ring, every page the GPU side read as the title had written it, image-pool moves and waits, each at its position (batch, packet) |
-| `MW2_REPLAY_GPU=<dir>` | runs that capture with no title: the command processor and renderer take it as the title gave it, the window shows, and the run ends with the reports and `replay: <n> divergences, <m> wait timeouts`. `tools/replay_diff.py <dir> <exe A> <exe B>` replays one capture on two executables and compares what they did |
+| `MW2_REPLAY_GPU=<dir>` | runs that capture with no title: the command processor and renderer take it as the title gave it, the window shows, and the run ends with the reports and `replay: <n> divergences, <m> wait timeouts`. `cargo xtask run replay-diff <dir> <exe A> <exe B>` replays one capture on two executables and compares what they did |
 
 ## Frames and captures
 
@@ -191,8 +191,8 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 |---|---|
 | `MW2_DUMP_FRAMES=<dir>` | finished frames as PNM, every `MW2_DUMP_FRAME_EVERY` frames (600); `MW2_DUMP_FRAMES_AFTER_SECONDS` starts later, `MW2_DUMP_WORLD_FRAMES=1` keeps only frames that drew the world |
 | `MW2_DUMP_TARGETS=1` | every colour surface beside the presented frame |
-| `F7` | with the window open: marks a flash in the log. `MW2_FLASH_FRAMES=<n>` keeps the last n frames and writes them at each mark into `MW2_FLASH_DIR` (`diagnosis/flashes`). `MW2_FLASH_HUNT=1` (or `MW2_FLASH_DRAWS=1`) also writes every draw of the kept frames as `draws_rNNNNNN.txt`; `MW2_FLASH_HUNT=1` makes the pad's Y a mark and logs every texture drawn empty. `MW2_MARK_EMPTY=1` paints those magenta. `MW2_FLASH_MARK_AT=<seconds>` makes a mark nobody pressed. `tools/flash_hunt.sh` sets this up |
-| `MW2_RENDERDOC=<seconds>[:<frames>]` | captures that many world frames (4) once the run is that old; `MW2_RENDERDOC_OUT` names the file prefix. RenderDoc must be injected before the Vulkan instance exists: run under `tools/capture_by_hand.sh` or `renderdoccmd capture` |
+| `F7` | with the window open: marks a flash in the log. `MW2_FLASH_FRAMES=<n>` keeps the last n frames and writes them at each mark into `MW2_FLASH_DIR` (`diagnosis/flashes`). `MW2_FLASH_HUNT=1` (or `MW2_FLASH_DRAWS=1`) also writes every draw of the kept frames as `draws_rNNNNNN.txt`; `MW2_FLASH_HUNT=1` makes the pad's Y a mark and logs every texture drawn empty. `MW2_MARK_EMPTY=1` paints those magenta. `MW2_FLASH_MARK_AT=<seconds>` makes a mark nobody pressed. `cargo xtask run flash-hunt` sets this up |
+| `MW2_RENDERDOC=<seconds>[:<frames>]` | captures that many world frames (4) once the run is that old; `MW2_RENDERDOC_OUT` names the file prefix. RenderDoc must be injected before the Vulkan instance exists: run under `cargo xtask renderdoc capture` or `renderdoccmd capture` |
 | `F10`, `F11` | with the window open: F10 captures the next four world frames; F11 captures every frame until pressed again (at most 120). The window runs a frame behind, so the picture in capture N was rendered in frame N-1 |
 | validation | `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` enables the validation layer; its messages go to the log as `validation error:` / `validation warning:` lines, counted at exit. Add `VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT` for hazards between submissions |
 
@@ -200,4 +200,3 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 
 | switch | effect |
 |---|---|
-| `MW2_TITLE=sp\|mp` | which executable the Python tools work on (`tools/title.py`); `cargo xtask` sets it from `--title` for what it runs |

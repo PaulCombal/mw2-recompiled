@@ -130,7 +130,7 @@ screen shows it once, with the rank of each, and a change is made to both.
 Stats under a number no profile has are listed as nobody's.
 
 Where a value is in the buffer is the title's knowledge, in a signed fastfile,
-as are the challenges' tiers and the ranks. `tools/playerdata_layout.py` reads
+as are the challenges' tiers and the ranks. `cargo xtask make playerdata-layout` reads
 all three from a running multiplayer's memory and writes
 `launcher/src/playerdata_layout.rs`, which is committed. From it:
 

@@ -24,14 +24,13 @@ Both are the executables title update 6 makes of the disc's; the disc's own
 are a build option with names of their own
 ([building.md](building.md#the-disc-version)).
 
-`cargo xtask` takes `--title sp` (the default) or `--title mp`. The Python tools
-make the same choice through the `MW2_TITLE` environment variable
-(`tools/title.py`), which reads the PE section table from the image because the
+`cargo xtask` takes `--title sp` (the default) or `--title mp`, and so does
+`cargo xtask image`, which reads the PE section table from the image because the
 two executables lay their sections out differently.
 
 `config/MW2MP.toml` has its own `[main]` block: the multiplayer's addresses of
 the register save/restore helpers and of `setjmp`/`longjmp`, and its own list
-of jump-table functions (`tools/fixbounds.py`).
+of jump-table functions (`cargo xtask image bounds`).
 
 ### `src/title.toml`
 
@@ -56,7 +55,7 @@ in one title has no entry there, and the hook naming it is compiled out under
 walk autopilot are known only for the multiplayer, since the campaign accepts
 `setviewpos`; the save-device table is known only for the campaign.
 
-### `tools/find_in_title.py`
+### `cargo xtask image twin`
 
 Locates the other executable's copy of a function by code, not by name. The two
 images are one engine linked twice, so a function's instructions match except
@@ -64,9 +63,9 @@ for what the linker filled in: branch displacements and the 16-bit halves of
 absolute addresses. Masking those out of the first N words gives a signature;
 a unique match with the same `.pdata` size is the same function.
 
-    tools/find_in_title.py 820C3390 8227CF18     # campaign -> multiplayer
-    tools/find_in_title.py --table               # every function in title.toml
-    tools/find_in_title.py --reverse 823FF900    # multiplayer -> campaign
+    cargo xtask image twin 820C3390 8227CF18     # campaign -> multiplayer
+    cargo xtask image twin --table               # every function in title.toml
+    cargo xtask image twin --reverse 823FF900    # multiplayer -> campaign
 
 Several matches mean the first words are a common prologue; `--words` uses more.
 A unique match of a different size needs reading before it is trusted.
@@ -335,6 +334,8 @@ The log's `online: steam as "<name>"` says which account a copy reached. The
 accounts must be Steam friends for an invitation. The two copies talk through
 Steam on one machine, so this tests invitations, lobbies and host migration, not
 a poor connection between players.
+`cargo xtask run steam-two` runs both copies through a private match, Find Game,
+an invitation or System Link by the menus' own scripts.
 
 ## Versions
 
@@ -366,6 +367,25 @@ alone. The low half stays the title's.
 - Spec Ops' online co-op has a check of its own, one protocol byte (27) in the
   "coopConnect" message, the same in every copy: the joining copy appends its 64-bit
   number, and the host refuses a message without its own (`coop_version.rs`).
+
+So a copy a newer release replaces would search Find Game and find nobody. It is
+told why instead: the multiplayer asks the launcher, when its online service starts,
+whether a newer release is out (`mw2-launcher --newest`, which looks at GitHub at
+most once a day: [building.md](building.md#updating-itself)), and with one out,
+opening Find Game's popup (`popup_findgame`, through `Menus_OpenByName`) opens the
+lobby's error popup instead, which IW's server once had the title open for a build
+it had expired, saying "Please update to the latest version to access public
+matchmaking.", and a notice along the bottom names the release and says the launcher updates
+to it (`src/hooks/newer_release.rs`). Private matches and System Link stay open,
+for friends on one release. A build without a release tag never asks, and an
+answer that does not come, or says `unknown`, refuses nothing.
+
+The console's own path for this, the "ez patch", is in the title but never runs:
+the menus run `xcheckezpatch` before Find Game and Private Match, which downloads
+`ez_patch_version.txt` and then `ez_patch`, a package of fastfiles that takes
+precedence over the disc's `patch*` and `dlc*` zones, saves it, and restarts the
+title (`sub_8230A408`). It runs only with the `ezpatch` dvar on, which no
+configuration sets, and could only ever replace data, never the program.
 
 ## Find Game
 

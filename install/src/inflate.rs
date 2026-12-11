@@ -7,8 +7,8 @@
 // start, and the trailer's CRC and length or Adler-32. The game gunzips its title's XLAST
 // (src/runtime/presence.rs); the launcher unzlibs a fastfile's zone, and the map
 // converter a PC map's zone and raw files, and inflates the entries of its .iwd files.
-// Bytes after the trailer are left alone, as zlib leaves them. tools/inflate_diff.py holds
-// gunzip and unzlib to zlib.
+// Bytes after the trailer are left alone, as zlib leaves them. tests/inflate_as_zlib.rs
+// holds gunzip and unzlib to zlib.
 
 /// The `size` bytes a gzip stream holds, or None if it does not hold exactly those.
 pub fn gunzip(packed: &[u8], size: usize) -> Option<Vec<u8>> {

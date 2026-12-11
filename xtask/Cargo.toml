@@ -1,4 +1,5 @@
-# cargo xtask: the build, from the disc to the executables (src/main.rs says how).
+# cargo xtask: the build, from the disc to the executables, and the runs that check and
+# measure it (cargo xtask run; src/main.rs and src/run.rs say how).
 # A workspace of its own, as the game's cannot be read before this has generated
 # the guest code it depends on. Nothing but std, and the reader of the disc, the update
 # and the executables the game and the launcher share (install/).

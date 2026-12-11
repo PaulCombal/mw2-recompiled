@@ -1,4 +1,4 @@
-// Made by tools/steam_emblem.py from Steam's 256-pixel icon: coverage, 0 to 255,
+// Made by cargo xtask make steam-emblem from Steam's 256-pixel icon: coverage, 0 to 255,
 // of its white parts without the disc.
 pub const SIZE: usize = 64;
 #[rustfmt::skip]

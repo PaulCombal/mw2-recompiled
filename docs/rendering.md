@@ -936,9 +936,11 @@ pipelines are built on a device that has pipeline libraries.
 The workers compile a level's shaders as it loads, but a driver with a cold
 cache is slow to compile a shader, and a level has thousands. So
 a player's copy is played only with every shader of the game already in the
-pipeline cache it starts with, `shaders/pipelines.bin`, or
-`shaders/pipelines-scaled.bin` when anything is drawn larger than the title's
-sizes (the translated code differs). The launcher fills it
+pipeline cache it starts with, `cache/pipelines.bin`, or
+`cache/pipelines-scaled.bin` when anything is drawn larger than the title's
+sizes (the translated code differs). Up to v0.9.6 they were in `shaders/`; the
+first run of a later release moves them, and their markers, to `cache/`
+(`shader_build::move_former_cache`). The launcher fills it
 (`launcher/src/precompile.rs`, `mw2-launcher --compile-shaders` from a terminal):
 
 - **The list.** The zone crate (`zone/`) walks the fastfiles in `game/` the
@@ -961,7 +963,7 @@ sizes (the translated code differs). The launcher fills it
   game would (`shader_build::build`): same translator, layout, depth format and
   scale, on the device the game's window would draw on. The pass reuses the
   last cache when only the game's files changed.
-- **The marker.** `shaders/compiled.txt` (`compiled-scaled.txt` beside the
+- **The marker.** `cache/compiled.txt` (`compiled-scaled.txt` beside the
   scaled cache) is written last, after the cache is in place. Both files are written beside their place and renamed over it. The
   marker records what the cache was made for:
   - the build of the shader code: `MW2_SHADER_BUILD`, a SHA-256 `shaders/build.rs`
@@ -1088,7 +1090,7 @@ driver, and formats without the features the device gives them
 from the batch in which it has met `<after presents>` swap packets to the
 batch in which it has met `<presents>` more. `MW2_REPLAY_GPU=<dir>`
 (`src/runtime/gpu_replay.rs`) feeds it back with no title running, and
-`tools/replay_diff.py <capture> <exe A> <exe B>` replays it on two
+`cargo xtask run replay-diff <capture> <exe A> <exe B>` replays it on two
 executables and compares their traces, frame hashes, built-in shaders and
 report counters.
 

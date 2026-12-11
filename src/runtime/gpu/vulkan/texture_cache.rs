@@ -733,7 +733,7 @@ impl Drop for Timed {
     }
 }
 
-/// MW2_FLASH_HUNT=1 (tools/flash_hunt.sh): every texture that reaches the screen with
+/// MW2_FLASH_HUNT=1 (cargo xtask run flash-hunt): every texture that reaches the screen with
 /// nothing in it gets its line, not only the first few.
 fn flash_hunt() -> bool {
     static ON: std::sync::LazyLock<bool> =
@@ -3282,7 +3282,7 @@ impl TextureCache {
                 self.track.refilled_before_submit = self.track.refilled_before_submit.wrapping_add(1);
                 continue;
             }
-            // Reaches the screen with nothing in it. tools/flash_hunt.sh matches these
+            // Reaches the screen with nothing in it. cargo xtask run flash-hunt matches these
             // lines with the flashes somebody saw.
             self.track.still_empty_at_submit = self.track.still_empty_at_submit.wrapping_add(1);
             if self.track.still_empty_at_submit <= 24 || flash_hunt() {

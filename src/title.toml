@@ -19,7 +19,7 @@
 # which takes this file's shape -- [title.version], NAME = "sub_XXXXXXXX" or a
 # number, # comments -- and no more of TOML.
 #
-# The multiplayer addresses were found with tools/find_in_title.py. Comments
+# The multiplayer addresses were found with cargo xtask image twin. Comments
 # elsewhere in the runtime cite the disc's single-player addresses, which the
 # update moved by eight bytes at most. The disc's tables carry no comments:
 # each entry is the same function or datum as the update's, found by its
@@ -442,6 +442,14 @@ T_RET_ActivateHold_IsBot = 0x82263650
 # outgoing sequence, +0x650 userinfo, +0x212D4 ping).
 T_DATA_Entities     = 0x82E2A580
 T_DATA_ServerStatic = 0x8367A010
+# Find Game is refused to a copy a newer release replaces, as the console's Live gate
+# (sub_8233A588) refused an expired build: src/hooks/newer_release.rs opens the lobby's
+# error popup, which only closes itself, where the menus open popup_findgame. Menus_OpenByName
+# (dc, name) opens every menu a menu's "open" names; the error message is set as the
+# title's handler of IW's server sets it (sub_8239BAF8).
+T_Menus_OpenByName              = "sub_822F0020"
+T_Com_SetLocalizedErrorMessage  = "sub_8227F940"   # (text): localized, copied into com_errorMessage
+T_STR_ErrorPopmenuLobby         = 0x82050D70       # "error_popmenu_lobby"
 
 [sp.tu6]
 

@@ -1,6 +1,6 @@
 // MW2_REPLAY_GPU=<dir>: a capture MW2_CAPTURE_GPU took (src/runtime/gpu/stream_capture.rs),
 // fed back to the command processor with no title running, so that two builds, or
-// one build twice, can be compared on the same GPU input (tools/replay_diff.py).
+// one build twice, can be compared on the same GPU input (cargo xtask run replay-diff).
 //
 // The run (run.rs hands over before anything of the title's): guest memory and the
 // physical heap's top as the capture had them, the renderer and its window, the

@@ -553,7 +553,7 @@ fn watched() -> (u32, u32) {
 }
 
 // MW2_DUMP_SHADERS=<dir>: every distinct shader's microcode, big-endian as the title
-// holds it, for tools/xenos_shader.py and translate-shader.
+// holds it, for cargo xtask shaders show and translate-shader.
 #[cfg(feature = "diagnostics")]
 fn shader_dump_directory() -> Option<&'static std::ffi::CStr> {
     static DIR: LazyLock<Option<&'static std::ffi::CStr>> = LazyLock::new(|| crate::env::text(c"MW2_DUMP_SHADERS"));

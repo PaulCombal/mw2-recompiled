@@ -70,6 +70,8 @@ mod mods;
 mod mod_scripts;
 #[cfg(all(T_ProtocolVersion, T_NET_OutOfBandPrint))]
 mod network_version;
+#[cfg(all(T_Menus_OpenByName, T_Com_SetLocalizedErrorMessage, T_STR_ErrorPopmenuLobby))]
+mod newer_release;
 #[cfg(all(T_Session_Create, T_Session_Modify))]
 mod party_slot_count;
 #[cfg(all(T_Playlist_SetMapEntry, T_Playlist_UnplayHistory))]

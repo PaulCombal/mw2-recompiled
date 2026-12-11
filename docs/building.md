@@ -107,7 +107,7 @@ again, into `target/`.
 | `generated`, `generated.title` | the link to the guest code in use, and its title and version (gitignored) |
 | `xtask/` | the build from the disc to the executables ([cargo xtask](#cargo-xtask)) |
 | `xtask/src/check_hooks.rs` | after the link, that every hook won it |
-| `tools/inflate_diff.py`, `tools/inflate_diff.rs` | the `install` crate's inflate against the system's zlib: the game's gunzip on every image's XLAST, the launcher's unzlib on the game's fastfiles' zones, made streams and damaged copies of each |
+| `install/tests/inflate_as_zlib.rs` | the `install` crate's inflate against the system's zlib (zlib1g-dev, Linux): the game's gunzip on every image's XLAST, the launcher's unzlib on the game's fastfiles' zones, made streams and damaged copies of each; `cargo test -p mw2-install --test inflate_as_zlib`, `INFLATE_SEEDS=2000` for the whole check (about 3 minutes) |
 | `rustfmt.toml` | the width for `cargo fmt`; `rustfmt` and `clippy` come with the pinned toolchain |
 
 Generating has to come first: cargo reads the crates before any `build.rs` runs,
@@ -215,8 +215,8 @@ The runtime is Rust, and so are the guest code and the kernel stubs.
   `cargo clean -p sdl3-sys` builds it again, as a newly installed development package
   of one of its backends needs too. Win32's declarations are by hand in
   `src/runtime/windows.rs`. The game links no zlib and no FFmpeg: the title's XLAST
-  is gunzipped by the `install` crate's `inflate.rs`, which `tools/inflate_diff.py` holds to
-  zlib, and XMA frames are decoded by the `wmapro` crate (`wmapro/`). The system's screens
+  is gunzipped by the `install` crate's `inflate.rs`, which `install/tests/inflate_as_zlib.rs`
+  holds to zlib, and XMA frames are decoded by the `wmapro` crate (`wmapro/`). The system's screens
   draw their letters with the `mw2-truetype` crate (`truetype/`), the part of stb_truetype
   that bakes a font into an atlas, step for step, refusing a damaged font wherever the C
   would read outside it. The launcher's atlas (`launcher/src/atlas.rs`)
@@ -400,7 +400,7 @@ campaign's icon in the PC game's `iw4sp.exe`: the launcher's with the 2, its lef
 half as it is and its right half in the multiplayer's colours, and the game's
 without the 2 (the numeral, its outline and glow masked, filled from the
 background around, and the waveform it hid drawn again), the campaign's as it
-is and the multiplayer's in its colours. `tools/steam_emblem.py`
+is and the multiplayer's in its colours. `cargo xtask make steam-emblem`
 makes `launcher/icon/steam_emblem.rs`, the Steam card's emblem, from Steam's own 256-pixel
 icon: a coverage mask of its white parts, which the launcher tints. `tools/readme_art.py` draws the
 README's banner, tiles and headings into `docs/images/readme/`.
@@ -430,7 +430,7 @@ README's banner, tiles and headings into `docs/images/readme/`.
 | `src/play.rs`, `src/spawn.rs` | starting the campaign, the multiplayer or a new launcher with a copy of the launcher's environment, and whether a game is running |
 | `src/boundary.rs` | paths as bytes: a path's own on Linux, its name in UTF-8 on Windows |
 | `src/atlas.rs`, `src/draw.rs`, `src/present.rs` | the window's drawing as Dear ImGui did it: its four fonts rasterised into one atlas (on the `mw2-truetype` crate, with stb_rect_pack's packer), shapes and text made into triangles with smoothed edges, and those drawn with SDL's renderer; ports of Dear ImGui and stb_rect_pack, see `NOTICE.md` |
-| `icon/steam_emblem.rs` | generated: the Steam card's emblem (`tools/steam_emblem.py`) |
+| `icon/steam_emblem.rs` | generated: the Steam card's emblem (`cargo xtask make steam-emblem`) |
 
 An install (`src/setup.rs`), in order: the disc's two executables are read and
 their images checked against the known disc's, by the SHA-256 the launcher's
@@ -693,6 +693,19 @@ does the same from a terminal. `MW2_UPDATE_URL=<address>` names another
 description of the same form: a mirror's, or a file as `file://` to try an
 update without publishing one.
 
+The multiplayer asks too, once a start, when its online service starts:
+
+    mw2-launcher --newest
+
+prints `newer <tag>` when a release newer than the launcher's own is out with a
+build for its system, `current` when none is (and always for a build without a
+tag), or `unknown` when GitHub could not be asked. What a look found is kept in
+`cache/newest-release.txt`, beside the compiled shaders: the time of the look
+and the newest tag with a build for this system. It
+answers for a day; a CHECK FOR UPDATES writes it as well. The game reads the answer on a thread of its own and, with a
+newer release out, refuses Find Game ([multiplayer.md](multiplayer.md#versions));
+no answer, or none yet, refuses nothing.
+
 ### Reporting a bug
 
 REPORT A BUG (`src/report.rs`) starts the campaign or the multiplayer with
@@ -846,22 +859,29 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 
 ### Tools
 
+The tools are `cargo xtask` commands (`xtask/`: Rust's standard library and `install/`'s inflate, no crate); each
+lists its own when run without one.
+
+| command | what |
+|---|---|
+| `cargo xtask run <scenario>` | the game run as a check or a measurement, in a memory scope, the kernel log read for GPU faults (`xtask/src/run.rs`, `online.rs`; `cargo xtask run` lists the scenarios): `guarded` (how a script or an agent runs it, as `replay-diff` does), `flight` and `tour` (A/B numbers, [performance.md](performance.md)), `replay-diff` (a GPU capture replayed by two executables and compared, [rendering.md](rendering.md)), `profile` (perf on the ring's consumer), `wine-level`, `flash-hunt`, and copies on one machine: `relay up`, `relay-find`, `lan-private`, `steam-two`, `fake-host` |
+| `cargo xtask report <kind>` | what a run left, read (`xtask/src/report.rs`): a flash hunt's marks (`flash-hunt`) and the marked frame's draws against its neighbours' (`flash-draws`), a thread's waits from `MW2_TRACE_PACING` (`pacing-waits`), the leaves under a function in `perf script` (`perf-under`), and `sampler/`'s profiles (`samples`, `samples-libs`) |
+| `cargo xtask image <question>` | questions about a title's guest image (`xtask/src/image.rs`; `cargo xtask image` lists them): its XEX's headers, the functions in a range, a function's callers and callees, the entry points into a range, the code that makes an address, the strings a range of code names, a recompiled function's PowerPC instructions, the other executable's copy of a function (`twin`, [multiplayer.md](multiplayer.md)), and the extents of jump-table functions for `config/MW2*.toml` (`bounds`) |
+| `cargo xtask shaders <question>` | shader microcode offline (`xtask/src/shaders.rs`): every program out of the fastfiles (`extract`), one disassembled (`show`), and which opcodes and features a folder of them uses (`survey`) ([shaders.md](shaders.md)) |
+| `cargo xtask renderdoc <what>` | RenderDoc around the game and Xenia (`xtask/src/renderdoc.rs`): captures by hand from this runtime (`capture`, F10) or from Xenia (`xenia`, F12), and an analysis script run in qrenderdoc that is closed afterwards whatever the script does (`script`), the only way to run one |
+| `cargo xtask close-window [--net] <id>` | closes a window as its close button does, so that the game ends cleanly and writes its reports (`--net` asks the window manager, for a game under Wine), speaking X's protocol over its socket (`xtask/src/x11.rs`) |
+| `cargo xtask make <file>` | the committed files made from outside the repository: `steam-emblem` (`launcher/icon/steam_emblem.rs`) and `playerdata-layout` (`launcher/src/playerdata_layout.rs`, [saves.md](saves.md)) |
+
+What stays in `tools/` needs what xtask does not have: a picture library, the kernel's
+uinput, or a library preloaded into the game.
+
 | path | what |
 |---|---|
-| `xexinfo.py` | dumps an XEX2's headers |
-| `title.py` | which executable the other tools work on (`MW2_TITLE=sp\|mp`, `MW2_VERSION=tu6\|tu0`) |
-| `fixbounds.py` | explicit function boundaries for leaf functions holding jump tables |
-| `extract_shaders.py` | every shader's microcode from the fastfiles |
-| `xenos_shader.py`, `xenos_isa.py` | Xenos microcode disassembler |
-| `inflate_diff.py` | the game's and the launcher's inflate against zlib ([Cargo](#cargo)) |
-| `replay_diff.py` | a GPU capture replayed on two executables and compared ([rendering.md](rendering.md)) |
-| `find_in_title.py` | finds the other executable's copy of a function by its code |
-| `analyze.py`, `callgraph.py`, `xref.py`, `strings_in.py` | questions about the guest image: indirect branches, the call graph, address references, strings |
-| `d3d_region.py`, `classify_d3d.py`, `resource_audit.py` | map the statically linked D3D9 ([d3d9-seam.md](d3d9-seam.md)) |
-| `capture_by_hand.sh`, `capture_xenia.sh` | RenderDoc captures from this runtime or from Xenia |
-| `rd_run.sh` | runs a RenderDoc analysis script and closes RenderDoc afterwards; the only way to run one |
 | `rd_thumbs.sh` | the picture from every `.rdc` as a PNG, plus a contact sheet |
-| `flash_hunt.sh`, `flash_hunt_report.py`, `flash_draws.py` | the flash hunt: mark flashes in play, then compare the marked frame's draws with its neighbours' |
+| `sampler/` | `sampler.c`, an `LD_PRELOAD` profiler for when perf is refused |
+| `padwalk.py` | walks a release build along a recorded route with a virtual controller ([performance.md](performance.md)) |
+| `icons.py`, `readme_art.py` | the icons and the README's art ([The launcher](#the-launcher)) |
+| `routes/` | the recorded routes and flights the runs replay |
 
 ### Docs
 

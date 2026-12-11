@@ -38,7 +38,7 @@ longjmp_address = 0x8241D470
 
 # Leaf functions (no stack frame, hence absent from .pdata) that contain jump
 # tables. The analyzer ends them early because a table dispatch looks like a
-# tail call. Extents derived by tools/fixbounds.py (MW2_TITLE=mp) from bl
+# tail call. Extents derived by cargo xtask image bounds (--title mp) from bl
 # targets, padding runs and the tables' own case labels.
 functions = [
     # Compact branch ladders that XenonAnalyse splits into several functions;

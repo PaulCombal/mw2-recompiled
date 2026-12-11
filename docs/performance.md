@@ -56,7 +56,7 @@ move a GPU-bound player.
     compare a lone first run.
 - **Replays.** These give the same content every run ([switches.md](switches.md#moving-the-player)):
   - the campaign flights: Team Player (`roadkill-flight`) and S.S.D.D.
-    (`ssdd-flight`), `diagnosis/bench/flight.sh`;
+    (`ssdd-flight`), `cargo xtask run flight`;
   - multiplayer walks with `tools/padwalk.py`;
   - standing at a level's start with `MW2_CONSOLE`.
   - Multiplayer routes with random spawns are no use for A/B comparisons, because
@@ -70,7 +70,7 @@ move a GPU-bound player.
   claim about players is checked on a release build.
 - **Correctness of an optimisation that skips work.** Each one is checked against
   the work it skips:
-  - a 60-frame GPU capture replayed with `tools/replay_diff.py` gives identical
+  - a 60-frame GPU capture replayed with `cargo xtask run replay-diff` gives identical
     draws and frame hashes;
   - or an in-run check redoes the work and compares (`MW2_CHECK_TEXTURE_WATCH`,
     `MW2_CHECK_TEXTURE_PARTS`).

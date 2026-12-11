@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 /// Beside its cache (shader_build::cache_file), for the same scale.
 pub fn marker_file(scaled: bool) -> &'static str {
-    if scaled { "shaders/compiled-scaled.txt" } else { "shaders/compiled.txt" }
+    crate::shader_build::move_former_cache();
+    if scaled { "cache/compiled-scaled.txt" } else { "cache/compiled.txt" }
 }
 
 // A path's text, as std::filesystem::path::u8string gives it.

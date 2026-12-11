@@ -144,6 +144,61 @@ pub fn judge(release: &Release) -> Result<Check, String> {
     Ok(Check::Newer)
 }
 
+/// How long a look at the newest release answers the game's question (--newest) before
+/// GitHub is asked again: a day.
+pub const NEWEST_KEPT_FOR: u64 = 24 * 60 * 60;
+
+/// What a look found and the launcher keeps (update.rs's newest file): when it looked, in
+/// seconds since 1970, and the newest release with a build for this system, empty when
+/// the newest has none -- such a release is not one this copy can update to.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Newest {
+    pub looked: u64,
+    pub version: String,
+}
+
+impl Newest {
+    /// What a look's description says, when it is one.
+    pub fn of(release: &Release, looked: u64) -> Option<Newest> {
+        if numbers(&release.version).is_empty() {
+            return None;
+        }
+        let built = !release.archive.is_empty() && !release.sha256.is_empty() && !release.url.is_empty();
+        Some(Newest { looked, version: if built { release.version.clone() } else { String::new() } })
+    }
+
+    /// Two lines: the time, the version.
+    pub fn written(&self) -> String {
+        format!("{}\n{}\n", self.looked, self.version)
+    }
+
+    /// The file as written; None when it is not.
+    pub fn read(text: &str) -> Option<Newest> {
+        let mut lines = text.split('\n');
+        let looked = lines.next()?.trim_end_matches('\r');
+        let version = lines.next()?.trim_end_matches('\r');
+        if looked.is_empty() || !looked.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        if !version.is_empty() && numbers(version).is_empty() {
+            return None;
+        }
+        Some(Newest { looked: unsigned(looked), version: version.to_string() })
+    }
+
+    /// Whether it still answers at `now`: looked at less than a day before, and not after
+    /// (a clock set back).
+    pub fn fresh(&self, now: u64) -> bool {
+        self.looked <= now && now - self.looked < NEWEST_KEPT_FOR
+    }
+
+    /// The release a player of this build should update to, if any: a build nobody
+    /// released has none.
+    pub fn newer(&self) -> Option<&str> {
+        older(current(), &self.version).then_some(self.version.as_str())
+    }
+}
+
 /// Whether this build is older than the release a mod needs, its mod.toml's `min_version`
 /// ("0.9.3" or "v0.9.3"): nothing needed, and a build nobody released, which is taken as the
 /// newest, are not; a version that is not one is one this build does not meet.
@@ -192,6 +247,43 @@ mod tests {
         assert!(!older("v0.9.3", "  0.9.2 "));
         assert_eq!(shown("v0.9.3"), "0.9.3");
         assert_eq!(shown("0.9.3"), "0.9.3");
+    }
+
+    #[test]
+    fn newest_kept() {
+        let kind = kind();
+        let built = read_description(&format!(
+            r#"{{"tag_name":"v9.0.0","assets":[{{"name":"mw2-v9.0.0-{kind}{EXTENSION}","size":5,"digest":"sha256:abc","browser_download_url":"https://x/new"}}]}}"#
+        ));
+        let newest = Newest::of(&built, 1000).unwrap();
+        assert_eq!(newest, Newest { looked: 1000, version: "v9.0.0".into() });
+        assert_eq!(Newest::read(&newest.written()), Some(newest.clone()));
+        assert_eq!(Newest::read("1000\r\nv9.0.0\r\n"), Some(newest.clone()));
+        // A release without this system's build is no update here.
+        let unbuilt = Newest::of(&read_description(r#"{"tag_name":"v9.0.0","assets":[]}"#), 5).unwrap();
+        assert_eq!(unbuilt.version, "");
+        assert_eq!(Newest::read(&unbuilt.written()), Some(unbuilt.clone()));
+        assert_eq!(unbuilt.newer(), None);
+        assert_eq!(Newest::of(&read_description("not json"), 5), None);
+        assert_eq!(Newest::read(""), None);
+        assert_eq!(Newest::read("1000"), None);
+        assert_eq!(Newest::read("x\nv9.0.0\n"), None);
+        assert_eq!(Newest::read("1000\nnext\n"), None);
+        assert!(newest.fresh(1000));
+        assert!(newest.fresh(1000 + NEWEST_KEPT_FOR - 1));
+        assert!(!newest.fresh(1000 + NEWEST_KEPT_FOR));
+        assert!(!newest.fresh(999));
+    }
+
+    #[test]
+    fn newer_than_this() {
+        // Built with MW2_RELEASE_TAG empty, as cargo test is: never behind.
+        if current().is_empty() {
+            assert_eq!(Newest { looked: 0, version: "v9.0.0".into() }.newer(), None);
+        }
+        assert!(older("v0.9.2", "v0.9.3"));
+        assert!(!older("v0.9.3", "v0.9.3"));
+        assert!(!older("v0.9.4", "v0.9.3"));
     }
 
     #[test]

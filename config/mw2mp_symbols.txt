@@ -2,8 +2,7 @@
 #
 # The recompiled Rust in ppc_mp_rs/ is generated and keyed by address, so it only
 # knows functions as sub_<ADDR>. This sidecar gives them readable names for the
-# analysis tools (tools/xref.py and tools/callgraph.py, through tools/title.py's
-# symbol lookup). It changes nothing in the build; edit freely.
+# questions cargo xtask image answers (xtask/src/image.rs). It changes nothing in the build; edit freely.
 #
 # Format: one entry per line, `ADDR  name` (ADDR hex, 0x optional). Blank lines
 # and # comments are ignored. Names are analyst-assigned (not official IW

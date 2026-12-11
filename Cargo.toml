@@ -66,6 +66,12 @@ panic = "abort"
 [profile.release.package.mw2-install]
 opt-level = 3
 
+# cargo test -p mw2-install: inflate.rs held to zlib over millions of streams
+# (install/tests/inflate_as_zlib.rs), optimised, its overflow checks and debug
+# assertions still on.
+[profile.test.package.mw2-install]
+opt-level = 2
+
 # cargo build: this crate's checks on, and the guest code as in a release, which
 # would overflow the host's stack unoptimised, and needs its wrapping arithmetic
 # unchecked. build.rs compiles the diagnostics C++ at -O3 either way.

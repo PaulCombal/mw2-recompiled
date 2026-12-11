@@ -118,3 +118,43 @@ pub fn start(arguments: &[&CStr], changes: Option<&[(&CStr, Option<&CStr>)]>) ->
     }
     Ok(())
 }
+
+/// Runs `arguments`, the program first, and waits for it to end: what it printed on its
+/// standard output, or why it could not be started. It reads nothing and its errors go
+/// nowhere, so a Windows program opened from the desktop, which has no streams to pass
+/// on, starts it as well.
+#[cfg(mw2_title_mp)]
+pub fn output(arguments: &[&CStr]) -> Result<Vec<u8>, String> {
+    let mut args: Vec<*const c_char> = arguments.iter().map(|argument| argument.as_ptr()).collect();
+    args.push(ptr::null());
+    unsafe {
+        let properties = sdl::SDL_CreateProperties();
+        sdl::SDL_SetPointerProperty(
+            properties,
+            sdl::SDL_PROP_PROCESS_CREATE_ARGS_POINTER,
+            args.as_mut_ptr().cast::<c_void>(),
+        );
+        for (stream, io) in [
+            (sdl::SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, sdl::SDL_PROCESS_STDIO_NULL),
+            (sdl::SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, sdl::SDL_PROCESS_STDIO_APP),
+            (sdl::SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, sdl::SDL_PROCESS_STDIO_NULL),
+        ] {
+            sdl::SDL_SetNumberProperty(properties, stream, io.0 as i64);
+        }
+        let process = sdl::SDL_CreateProcessWithProperties(properties);
+        sdl::SDL_DestroyProperties(properties);
+        if process.is_null() {
+            return Err(last_error());
+        }
+        let mut size = 0usize;
+        let mut code = 0;
+        let data = sdl::SDL_ReadProcess(process, &mut size, &mut code);
+        sdl::SDL_DestroyProcess(process);
+        if data.is_null() {
+            return Err(last_error());
+        }
+        let printed = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+        sdl::SDL_free(data);
+        Ok(printed)
+    }
+}

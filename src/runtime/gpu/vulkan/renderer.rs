@@ -20,7 +20,7 @@
 // forget_views, 600-frame id reuse) and destroyed at shutdown with the device idle and the
 // recorder stopped. The device tables (`vk`) are boxed and stay where they are from the
 // start to the end: the recorder and the pipeline optimiser hold a pointer to them, and
-// the ring consumer holds the renderer boxed (gpu.rs). tools/replay_diff.py holds two
+// the ring consumer holds the renderer boxed (gpu.rs). cargo xtask run replay-diff holds two
 // builds of the whole renderer to each other on captures of the game.
 #![deny(unsafe_op_in_unsafe_fn)]
 

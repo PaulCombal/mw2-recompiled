@@ -45,7 +45,7 @@ functions = [
 
     # Leaf functions (no stack frame, hence absent from .pdata) that contain
     # jump tables. The analyzer ends them early because a table dispatch looks
-    # like a tail call. Extents derived by tools/fixbounds.py from bl targets,
+    # like a tail call. Extents derived by cargo xtask image bounds from bl targets,
     # padding runs and the tables' own case labels.
     { address = 0x820ED8D0, size = 0x98 },
     { address = 0x82140530, size = 0x118 },

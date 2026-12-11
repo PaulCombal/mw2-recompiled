@@ -18,7 +18,8 @@
 use crate::download::download;
 use crate::setup::{Outcome, Progress, Shown, message};
 use mw2_install::crypto::Sha256;
-use mw2_launcher::{Check, EXTENSION, Release, judge, kind, read_description};
+use mw2_launcher::{Check, Newest, Release, judge, read_description};
+use mw2_shaders::shader_build::CACHE_FOLDER;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -42,15 +43,76 @@ fn newest_url() -> String {
 fn look() -> (Option<Release>, Result<Check, String>) {
     let _ = fs::create_dir_all(FOLDER);
     let file = Path::new(FOLDER).join("newest.json");
-    if let Err(why) = download(&newest_url(), &file) {
-        return (None, Err(format!("The newest version could not be looked up: {why}.")));
-    }
-    // Not UTF-8 is no description: the tag found in it is then none.
-    let json = fs::read(&file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let json = match described(&file) {
+        Ok(json) => json,
+        Err(why) => return (None, Err(why)),
+    };
     let _ = fs::remove_dir_all(FOLDER);
     let release = read_description(&json);
+    keep(&release);
     let check = judge(&release);
     (Some(release), check)
+}
+
+// GitHub's description of the newest release, downloaded into `file`, which is removed
+// afterwards.
+fn described(file: &Path) -> Result<String, String> {
+    if let Err(why) = download(&newest_url(), file) {
+        return Err(format!("The newest version could not be looked up: {why}."));
+    }
+    // Not UTF-8 is no description: the tag found in it is then none.
+    let json = fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    let _ = fs::remove_file(file);
+    Ok(json)
+}
+
+// What the last look found, for the game's question (--newest): in cache/ with the
+// pipeline caches (shader_build.rs), not in update/, which a look and an update clear.
+const NEWEST_FILE: &str = "cache/newest-release.txt";
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+// Kept whole or not at all: written aside, then put in place, so that a game asking at
+// the same time reads the last one or this one.
+fn keep(release: &Release) {
+    let Some(newest) = Newest::of(release, now()) else { return };
+    let _ = fs::create_dir_all(CACHE_FOLDER);
+    let aside = format!("{NEWEST_FILE}.{}", std::process::id());
+    if fs::write(&aside, newest.written()).is_err() || fs::rename(&aside, NEWEST_FILE).is_err() {
+        let _ = fs::remove_file(&aside);
+    }
+}
+
+/// The game's question: whether a newer release than this build is out, from what was
+/// found less than a day ago (NEWEST_KEPT_FOR), or else from GitHub. "newer <version>",
+/// "current", or "unknown" when it could not be looked up; a build nobody released is
+/// never behind. In a folder of its own, since a look of the window's may run at the
+/// same time.
+pub fn newest_answer() -> String {
+    if mw2_launcher::current().is_empty() {
+        return "current".into();
+    }
+    // An older release's cache goes to cache/ before this one writes there.
+    mw2_shaders::shader_build::move_former_cache();
+    let kept = fs::read(NEWEST_FILE).ok().and_then(|bytes| Newest::read(&String::from_utf8_lossy(&bytes)));
+    let newest = match kept.filter(|kept| kept.fresh(now())) {
+        Some(kept) => kept,
+        None => {
+            let _ = fs::create_dir_all(CACHE_FOLDER);
+            let file = Path::new(CACHE_FOLDER).join(format!("newest-{}.json", std::process::id()));
+            let Ok(json) = described(&file) else { return "unknown".into() };
+            let release = read_description(&json);
+            keep(&release);
+            let Some(newest) = Newest::of(&release, now()) else { return "unknown".into() };
+            newest
+        }
+    };
+    match newest.newer() {
+        Some(version) => format!("newer {version}"),
+        None => "current".into(),
+    }
 }
 
 fn sha256_of(path: &Path) -> Option<String> {
@@ -220,30 +282,16 @@ fn swap_in(release: &Release, shown: Shown<'_>, fresh: &Path, old: &Path, archiv
 }
 
 // What the last update left goes: the version it installed when this is the first start
-// since, and the online service of the release it was installed by, from the archive
-// that launcher took: "steam" or "lan" until v0.7.x, which were built with one each, and
-// empty since.
-fn finish() -> (String, String) {
+// since.
+fn finish() -> String {
     // The first word of the file.
     let version = fs::read(done_file())
         .map(|bytes| String::from_utf8_lossy(&bytes).split_whitespace().next().unwrap_or("").to_string())
         .unwrap_or_default();
-    let mut former = String::new();
-    if let Ok(entries) = fs::read_dir(FOLDER) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            for service in ["steam", "lan"] {
-                let end = format!("-{}-{service}{EXTENSION}", kind());
-                if name.len() > end.len() && name.ends_with(&end) {
-                    former = service.to_string();
-                }
-            }
-        }
-    }
     // The launcher this one replaced may still be closing, and its file cannot go
     // before it has: the next start tries again.
     let _ = fs::remove_dir_all(FOLDER);
-    (version, former)
+    version
 }
 
 // ---- what the window and the terminal mode call --------------------------------
@@ -277,8 +325,7 @@ pub fn install_release(release: &Release, progress: &Progress) -> (Outcome, Stri
 }
 
 /// Removes what the last update left: the version it installed when this is the first
-/// start since, and the online service of the release that installed it ("steam" or
-/// "lan" until v0.7.x, empty since).
-pub fn finish_last() -> (String, String) {
+/// start since.
+pub fn finish_last() -> String {
     finish()
 }

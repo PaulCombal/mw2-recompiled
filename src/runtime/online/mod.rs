@@ -286,6 +286,10 @@ fn started() -> Option<&'static Started> {
                 let mut service = make();
                 if service.start() {
                     log_info!("online: the service is %s", name);
+                    // Find Game is refused to a copy a newer release replaces
+                    // (hooks/newer_release.rs).
+                    #[cfg(mw2_title_mp)]
+                    crate::runtime::install::ask_for_newer_release();
                     return Some(Started { service, name });
                 }
                 log_warn!("online: %s did not start", name);
