@@ -178,6 +178,17 @@ pub trait Service: Send + Sync {
     /// Invites everyone this player could invite, for a service without friends to
     /// pick from.
     fn invite_friends(&self) {}
+    /// The invitation waiting for this player to accept it in the guide, for a service
+    /// whose invitations nothing else shows (Steam's are accepted in Steam's chat): its
+    /// inviter's name, while its game can be joined; None otherwise.
+    fn invitation(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Accepts the invitation from `inviter`, the one the player chose: next_invite hands
+    /// it to the title. False when it no longer stands, or another has taken its place.
+    fn accept_invitation(&self, _inviter: &[u8]) -> bool {
+        false
+    }
 
     /// Optional: friends to pick from, for the friends screen. False when the service
     /// has none. The list is copied into `list` only when its version is not the one

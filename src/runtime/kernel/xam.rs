@@ -461,6 +461,22 @@ struct Sessions {
 
 static SESSIONS: Mutex<Sessions> =
     Mutex::new(Sessions { by_object: BTreeMap::new(), made: 0, searched: BTreeMap::new(), joinable: [0; 8] });
+// The ids of the sessions the title has, hosted or joined, for the online service to tell
+// an invitation to a game this player is already in (in_session). A lock of its own,
+// under which no other is taken: the service asks while holding its own, which the
+// kernel takes while holding SESSIONS.
+static HELD: Mutex<Vec<[u8; 8]>> = Mutex::new(Vec::new());
+
+// HELD from the sessions as they now are.
+fn note_held(sessions: &Sessions) {
+    *lock(&HELD) = sessions.by_object.values().map(|session| session_id(&session.info)).collect();
+}
+
+/// Whether the title has a session of this one's id: the player is in that game.
+pub fn in_session(info: &SessionInfo) -> bool {
+    let id = session_id(info);
+    id != [0; 8] && lock(&HELD).contains(&id)
+}
 // Held from choosing what to list to telling the service.
 static LISTING: Mutex<()> = Mutex::new(());
 // Held from choosing what to advertise to telling the service: the connect line last
@@ -666,6 +682,7 @@ fn xgi_session_create(memory: Memory, buffer: u32, length: u32) -> Reply {
         sessions.made += 1;
         session.made = sessions.made;
         sessions.by_object.insert(object, session);
+        note_held(&sessions);
     }
     if info != 0 {
         net::note_session_id(id);
@@ -754,7 +771,9 @@ fn xgi_session_end(memory: Memory, buffer: u32) -> Reply {
 // (session, ...): the session goes, and with it what a friend could join.
 fn xgi_session_delete(memory: Memory, buffer: u32) -> Reply {
     if buffer != 0 {
-        lock(&SESSIONS).by_object.remove(&memory.u32_at(buffer));
+        let mut sessions = lock(&SESSIONS);
+        sessions.by_object.remove(&memory.u32_at(buffer));
+        note_held(&sessions);
     }
     publish_hosted();
     publish_joinable();

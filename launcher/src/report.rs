@@ -5,6 +5,11 @@
 // log names the graphics driver and ends with how the run performed. When it has ended,
 // the log -- with what says who the player is taken out (scrub.rs), since an issue is
 // public -- goes into one text file under reports/ with the system's description on top.
+// When the system has vulkaninfo (vulkan-tools on Linux, System32's on Windows), what its
+// --summary says of the drivers and devices goes in the file too, before the log: asked
+// while the game runs, so that making the report does not wait on it, without the lines
+// that name one card (its UUIDs) and with only the folders taken out, its versions being
+// four numbers between dots that the log's scrub takes for addresses.
 // GitHub's new-issue page is opened with that description filled in; the launcher has no
 // account to file the issue with, and a page cannot be handed a file, so the player drags
 // the file in and submits.
@@ -15,6 +20,9 @@ use crate::scrub::{self, Folders};
 use crate::{clock, setup, spawn};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 const FOLDER: &str = "reports";
 const LOG: &str = "reports/run.log";
@@ -30,7 +38,29 @@ pub fn start(program: &str, shaders_for: &[u8]) -> Result<(), String> {
     if !shaders_for.is_empty() {
         set.push(("MW2_SHADERS_COMPILED_FOR", shaders_for));
     }
-    spawn::start(Path::new(program), &set).map_err(|error| format!("{program} could not be started: {error}"))
+    spawn::start(Path::new(program), &set).map_err(|error| format!("{program} could not be started: {error}"))?;
+    *SUMMARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ask_vulkan_summary());
+    Ok(())
+}
+
+/// vulkaninfo's answer for the report being recorded, asked when its run started.
+static SUMMARY: Mutex<Option<Receiver<Option<Vec<u8>>>>> = Mutex::new(None);
+
+/// Runs vulkan_summary on a thread of its own; its answer comes on the receiver.
+fn ask_vulkan_summary() -> Receiver<Option<Vec<u8>>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(vulkan_summary());
+    });
+    receive
+}
+
+/// The summary for the report: the one asked when the run started, or, for a run the
+/// launcher before this one started, one asked now; at most two seconds' wait either way,
+/// the window waiting with it.
+fn take_vulkan_summary() -> Option<Vec<u8>> {
+    let asked = SUMMARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+    asked.unwrap_or_else(ask_vulkan_summary).recv_timeout(Duration::from_secs(2)).ok().flatten()
 }
 
 /// Whether a run was recorded and no report made of it: the launcher was ended with the
@@ -130,6 +160,24 @@ pub fn make() -> Result<Made, String> {
     let mut text = b"Modern Warfare 2 recompiled: bug report\n\n".to_vec();
     text.extend_from_slice(&system);
     text.extend_from_slice(&performance);
+    if let Some(summary) = take_vulkan_summary() {
+        text.extend_from_slice(b"\n---- vulkaninfo --summary ----\n");
+        let folders = folders();
+        for line in summary.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.windows(4).any(|word| word == b"UUID" || word == b"LUID") {
+                continue;
+            }
+            let mut line = line.to_vec();
+            for (spellings, with) in [(&folders.here, &b"<game folder>"[..]), (&folders.home, b"<home>")] {
+                for folder in spellings {
+                    scrub::replace_all(&mut line, folder, with);
+                }
+            }
+            text.extend_from_slice(&line);
+            text.push(b'\n');
+        }
+    }
     text.extend_from_slice(b"\n---- log ----\n");
     text.extend_from_slice(&log);
     fs::write(&file, text)
@@ -154,6 +202,58 @@ pub fn make() -> Result<Made, String> {
         scrub::encoded(&body)
     );
     Ok(Made { file, page })
+}
+
+/// What `vulkaninfo --summary` prints, if the system has it and it ends within ten seconds
+/// with something printed. One that has not is killed and left: a process stuck in a
+/// driver may not end even then, and waiting for it would keep this thread for good.
+fn vulkan_summary() -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    // On Windows the system's own, by its whole path: a bare name is looked for beside the
+    // launcher first, in the game's folder, where any archive could have put one.
+    #[cfg(windows)]
+    let program = {
+        let root = std::env::var_os("SystemRoot")?;
+        let program = Path::new(&root).join("System32").join("vulkaninfo.exe");
+        if !program.is_file() {
+            return None;
+        }
+        program
+    };
+    #[cfg(not(windows))]
+    let program = "vulkaninfo";
+    let mut command = Command::new(program);
+    command.arg("--summary").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a console program started from the launcher's window would
+        // flash a console of its own.
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().ok()?;
+    // Read as it is written, so that a full pipe cannot stop it before it ends.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    (!out.is_empty()).then_some(out)
 }
 
 /// Shows the page and the folder holding the file. False when the browser could not be

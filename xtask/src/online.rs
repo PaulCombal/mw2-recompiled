@@ -30,7 +30,7 @@ pub const USAGE: &str = "
         --keep leaves the copies running
   lan-private [--limit 60] [--t1 10] [--t2 16] [--nth 2] [--join-at 12] [--goal TEXT]
               [--goal-in a|b] [--no-stop] [--a CMDS] [--b CMDS] [--b-console CMDS]
-              [--b-env ...] [--b-wine EXE]
+              [--a-env ...] [--b-env ...] [--b-wine EXE] [--memory 5G]
         an Xbox LIVE private match over the lan service: a opens the LIVE menu at --t1
         and a private match at --t2; once joinable, b starts and types a's --nth
         xpartyjoin line at --join-at. Stops at a Com_Error (not with --no-stop), once a's
@@ -362,7 +362,7 @@ fn join_line(text: &str, nth: usize) -> Option<String> {
 
 fn lan_private(args: &[String]) -> Result<u8> {
     let valued =
-        ["limit", "t1", "t2", "nth", "join-at", "goal", "goal-in", "a", "b", "b-console", "b-env", "b-wine", "bin"];
+        ["limit", "t1", "t2", "nth", "join-at", "goal", "goal-in", "a", "b", "b-console", "a-env", "b-env", "b-wine", "memory", "bin"];
     let args = Args::parse(args, &valued)?;
     args.only(&[&valued[..], &["no-stop"]].concat())?;
     let bin = bin(&args)?;
@@ -372,14 +372,19 @@ fn lan_private(args: &[String]) -> Result<u8> {
         &at(args.number("t2", 16)?, PRIVATE),
         &args.value("a").unwrap_or_default(),
     ]);
-    let trace = vec![("MW2_TRACE_ONLINE".to_string(), "1".to_string())];
+    let trace = vec![
+        ("MW2_NETWORK".to_string(), "lan".to_string()),
+        ("MW2_TRACE_ONLINE".to_string(), "1".to_string()),
+    ];
     let named = |name: &str, mut env: Vec<(String, String)>| {
         env.insert(0, ("MW2_NAME".to_string(), name.to_string()));
         env
     };
-    let _a =
-        Copy { who: "a", seconds: limit + 30, console, env: named("hosta", trace.clone()), memory: "5G", wine: None }
-            .start(&bin)?;
+    // Each copy's cap: what the machine has free for two.
+    let memory = args.value("memory").unwrap_or_else(|| "5G".into());
+    let mut a_env = named("hosta", trace.clone());
+    a_env.extend(env_of(&args, "a-env")?);
+    let _a = Copy { who: "a", seconds: limit + 30, console, env: a_env, memory: &memory, wine: None }.start(&bin)?;
     let _ = fs::remove_file(folder().join("b.log"));
     let nth = args.number("nth", 2)? as usize;
     let mut line = None;
@@ -398,7 +403,7 @@ fn lan_private(args: &[String]) -> Result<u8> {
         let console = join(&[&console, &args.value("b").unwrap_or_default()]);
         let mut env = named("joinb", trace);
         env.extend(env_of(&args, "b-env")?);
-        let _b = Copy { who: "b", seconds: limit, console, env, memory: "5G", wine: wine_exe(&args)? }.start(&bin)?;
+        let _b = Copy { who: "b", seconds: limit, console, env, memory: &memory, wine: wine_exe(&args)? }.start(&bin)?;
         let goal = args.value("goal");
         let goal_in: Vec<&str> = match args.value("goal-in").as_deref() {
             Some("a") => vec!["a"],

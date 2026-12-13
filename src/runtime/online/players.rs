@@ -9,13 +9,17 @@
 // Xbox LIVE lobbies: every copy says who it is and what can be joined, once a second,
 // to everyone the transport reaches. MW2_LAN_JOIN=<name> joins that player's party or
 // lobby as soon as it is seen, as choosing a friend and "Join Session" does on the
-// console. The lobby's "Invite friends" invites every player seen; a copy started
-// with MW2_LAN_ACCEPT=1 accepts.
+// console. The lobby's "Invite friends" invites every player seen. As on the console,
+// an invitation is the player's to accept: it is shown along the bottom of the screen
+// (notice.rs), and the guide (guide.rs) joins its game for as long as that can be
+// joined; the newest invitation replaces the one before. A diagnostics build started
+// with MW2_LAN_ACCEPT=1 accepts every one at once.
 
 use super::{Datagram, Invite, SESSION_INFO_SIZE, Service, Session, SessionFound, SessionListing, SessionSearch};
 use crate::env;
 use crate::log::{c_string, log_error, log_info, log_warn};
-use crate::runtime::{platform, signin};
+use crate::runtime::kernel::xam;
+use crate::runtime::{notice, platform, signin};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::CStr;
 use std::sync::{Mutex, MutexGuard};
@@ -77,6 +81,9 @@ const PRESENCE_MAGIC: u32 = 0x4D57_3250; // "MW2P"
 const ANNOUNCE: u8 = 0;
 const INVITE: u8 = 1;
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
+// A player not heard from for this long has quit or lost the network: nothing of theirs
+// can be joined, whatever they last said.
+const SILENT_AFTER: Duration = Duration::from_secs(5);
 
 struct Presence {
     instance: [u8; 4],
@@ -118,6 +125,15 @@ struct Peer {
     account: u64,
     joinable: bool,
     session: Session,
+    /// when the last presence came
+    heard: Instant,
+}
+
+impl Peer {
+    // Whether what they last said can be joined still can.
+    fn can_join(&self) -> bool {
+        self.joinable && self.heard.elapsed() < SILENT_AFTER
+    }
 }
 
 const LARGEST: usize = 64 * 1024;
@@ -134,6 +150,9 @@ struct Shared {
     /// MW2_LAN_JOIN, until joined
     join: Option<Vec<u8>>,
     invites: VecDeque<Invite>,
+    /// the invitation waiting for the player in the guide: its inviter's name, and the
+    /// game it is to
+    invited: Option<(Vec<u8>, Session)>,
     packet: Vec<u8>,
 }
 
@@ -142,7 +161,7 @@ struct Players {
     instance: [u8; 4],
     name: Vec<u8>,
     account: u64,
-    /// MW2_LAN_ACCEPT
+    /// MW2_LAN_ACCEPT, in a diagnostics build
     accept: bool,
     shared: Mutex<Shared>,
 }
@@ -162,6 +181,7 @@ pub fn make(transport: Box<dyn Transport>) -> Box<dyn Service> {
             announced: None,
             join: None,
             invites: VecDeque::new(),
+            invited: None,
             packet: Vec::new(),
         }),
     })
@@ -207,6 +227,22 @@ impl Players {
         self.transport.send_all(&self.presence(shared, ANNOUNCE).bytes());
     }
 
+    // The inviter as they now are, while the invitation still stands: they are heard, the
+    // game they invited to is still theirs and can be joined, and the player is not in it.
+    // One that no longer stands is forgotten.
+    fn waiting(&self, shared: &mut Shared) -> Option<Peer> {
+        let (name, session) = shared.invited.clone()?;
+        let peer = shared
+            .peers
+            .get(&name)
+            .filter(|peer| peer.can_join() && peer.session == session && !xam::in_session(&session))
+            .cloned();
+        if peer.is_none() {
+            shared.invited = None;
+        }
+        peer
+    }
+
     fn invite_from(peer: &Peer, from_invite: bool) -> Invite {
         Invite { inviter: peer.account, session: peer.session, from_invite }
     }
@@ -223,8 +259,10 @@ impl Players {
             account: 0,
             joinable: false,
             session: [0; SESSION_INFO_SIZE],
+            heard: Instant::now(),
         });
         peer.id = from;
+        peer.heard = Instant::now();
         peer.account = presence.account;
         let same = peer.account == account;
         peer.joinable = presence.joinable;
@@ -244,9 +282,15 @@ impl Players {
         if self.accept {
             log_info!("online: %s accepts %s's invitation", self.transport.name(), c_string(name).as_c_str());
             shared.invites.push_back(Self::invite_from(&peer, true));
-        } else {
-            log_info!("online: %s invites you (MW2_LAN_ACCEPT=1 accepts)", c_string(name).as_c_str());
+            return;
         }
+        // Already in that game: the host invites everyone it sees, its lobby among them.
+        if xam::in_session(&peer.session) {
+            return;
+        }
+        log_info!("online: %s invites you; the guide joins their game", c_string(name.clone()).as_c_str());
+        notice::invited(&name);
+        shared.invited = Some((name, peer.session));
     }
 
     // Everything the transport holds, sorted by the port it is for. A broadcast can
@@ -293,7 +337,9 @@ impl Service for Players {
         self.account = player.id;
         self.name = env::text(c"MW2_NAME").map_or(player.name, |name| name.to_bytes().to_vec());
         self.shared().join = env::text(c"MW2_LAN_JOIN").map(|join| join.to_bytes().to_vec());
-        self.accept = env::flag(c"MW2_LAN_ACCEPT");
+        // Accepting every invitation unasked, from anyone on the network, is for runs
+        // nobody is at the controls of.
+        self.accept = cfg!(feature = "diagnostics") && env::flag(c"MW2_LAN_ACCEPT");
         log_info!("online: %s as \"%s\"", self.transport.name(), c_string(self.name.clone()).as_c_str());
         true
     }
@@ -348,7 +394,7 @@ impl Service for Players {
             self.announce(&mut shared);
         }
         if let Some(join) = shared.join.clone()
-            && let Some(peer) = shared.peers.get(&join).filter(|peer| peer.joinable).cloned()
+            && let Some(peer) = shared.peers.get(&join).filter(|peer| peer.can_join()).cloned()
         {
             log_info!("online: %s joins %s", self.transport.name(), c_string(join).as_c_str());
             shared.invites.push_back(Self::invite_from(&peer, false));
@@ -380,6 +426,28 @@ impl Service for Players {
 
     fn title_file(&self, name: &[u8], out: &mut Vec<u8>) -> bool {
         self.transport.title_file(name, out)
+    }
+
+    fn invitation(&self) -> Option<Vec<u8>> {
+        let mut shared = self.shared();
+        let (name, _) = shared.invited.clone()?;
+        if self.waiting(&mut shared).is_some() {
+            return Some(name);
+        }
+        None
+    }
+
+    fn accept_invitation(&self, inviter: &[u8]) -> bool {
+        let mut shared = self.shared();
+        // Only the invitation the player chose: a newer one may have taken its place.
+        if shared.invited.as_ref().is_none_or(|(name, _)| name != inviter) {
+            return false;
+        }
+        let Some(peer) = self.waiting(&mut shared) else { return false };
+        shared.invited = None;
+        log_info!("online: %s accepts %s's invitation", self.transport.name(), c_string(inviter.to_vec()).as_c_str());
+        shared.invites.push_back(Self::invite_from(&peer, true));
+        true
     }
 
     fn invite_friends(&self) {

@@ -89,7 +89,7 @@ Everyone runs `mw2-mp` from the same release, with the same NETWORK chosen in th
 
 **Server.** Everyone on the same server sees each other's games in SYSTEM LINK, can join each other's private matches, and finds games together with FIND GAME, from anywhere. Whoever hosts a match plays in it. Enter the server's address and password under NETWORK; nobody but the server's owner needs to open a port. To run one, see [docs/relay.md](docs/relay.md).
 
-**LAN.** SYSTEM LINK finds games on the network by itself. In a private match, the lobby's *Invite friends* invites everyone on the network; start the others with `MW2_LAN_ACCEPT=1`. Two copies of `mw2-mp` on one PC can play a system link match, each with the controller that chose SYSTEM LINK in it.
+**LAN.** For a system link game, one player hosts it from SYSTEM LINK, and the others find it listed there and join: nobody invites anyone. For a private match, the host goes to PLAY ONLINE → PRIVATE MATCH and chooses *Invite friends* in the lobby (or presses `F6`), which invites everyone on the network. The invitation shows at the bottom of their screen; they join from the guide (the Guide button, or `Home` on the keyboard).
 
 Everyone must have the same release: the launcher updates it. Another release's games don't show in SYSTEM LINK, and joining one says *Server is a different version*.
 

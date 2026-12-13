@@ -205,8 +205,17 @@ the profile's. The log says so when another machine has the same account.
 Every copy announces who it is and what can be joined once a second to
 everyone the transport reaches. `MW2_LAN_JOIN=<name>` joins that player's party or lobby as soon as
 it is seen, as choosing a friend and "Join Session" does on the console. The
-lobby's "Invite friends" invites every player seen; a copy started with
-`MW2_LAN_ACCEPT=1` accepts.
+lobby's "Invite friends" invites every player seen. As on the console, an
+invitation is the player's to accept: a notice along the bottom of the screen
+names who sent it (`src/runtime/notice.rs`), and the guide gains "Join
+<name>'s game" above Resume, which accepts it as XAM's message would. That
+stays for as long as the game it named is still the inviter's and can be joined
+(an inviter not heard from for five seconds has left), until a newer invitation
+replaces it, or until the player is in that game: the kernel keeps the ids of
+the sessions the title has (`xam::in_session`), so the host's own lobby, whose
+"Invite friends" reaches everyone seen, invites nobody already in it twice. A
+diagnostics build started with `MW2_LAN_ACCEPT=1` accepts every invitation at
+once.
 
 ### Steam
 
@@ -547,7 +556,7 @@ wanting Live.
 | `MW2_NAME` | lan and server: the player's name |
 | `MW2_LAN_PORT` | lan: the shared broadcast port (3074) |
 | `MW2_LAN_JOIN=<name>` | lan: join that player's party or lobby when seen |
-| `MW2_LAN_ACCEPT=1` | lan: accept invitations |
+| `MW2_LAN_ACCEPT=1` | lan and server, diagnostics builds: accept every invitation at once |
 | `MW2_STEAM_ROOT=<path>` | steam: the install to use, the folder holding `linux64/steamclient.so`, or `steamclient64.dll` on Windows; on Linux a Steam must be running from it |
 | `MW2_STEAM_APPID` | steam: the app id to run as (480) |
 | `MW2_TRACE_ONLINE=1` | log every datagram (diagnostic builds) |

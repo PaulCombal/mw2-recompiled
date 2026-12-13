@@ -154,7 +154,9 @@ the console, or Back and Start together where the system keeps that button.
 At the first controller the Guide button (or the keyboard's Home) opens the
 guide (`src/runtime/guide.rs`): the player's name, the time, what the title says they are
 doing, the network and the friends on it, then Resume, Invite friends and Quit
-to desktop, which asks once more. "What the title says" is its rich presence,
+to desktop, which asks once more. On LAN or a server, an invitation another
+player sent puts "Join <name>'s game" above them, which accepts it
+([multiplayer.md](multiplayer.md)). "What the title says" is its rich presence,
 as the console's guide shows it ("Playing Team Deathmatch in Afghan"): the
 title sets contexts with `XUserSetContext`, and the strings for each are in its
 XLAST, gzipped in the SPA resource of its image (`src/runtime/presence.rs`). The system's

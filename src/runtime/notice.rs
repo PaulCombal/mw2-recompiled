@@ -11,10 +11,13 @@
 //   player is the online service's, and there is none;
 // - when Find Game is refused to a copy a newer release replaces (hooks/newer_release.rs,
 //   beside the title's own "no longer valid for online play"): which release, and that
-//   the launcher updates to it.
+//   the launcher updates to it;
+// - when another player on LAN or a server invites this one (online/players.rs): who,
+//   and that the guide joins their game, as the console's game invitation said.
 
 use super::screen::{self, Font, Image, Sheet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const SHOWN_FOR: Duration = Duration::from_secs(12);
@@ -24,6 +27,7 @@ enum Notice {
     ModsOn,
     LiveOff,
     NewerRelease,
+    Invited,
 }
 
 static SHOWN: Mutex<Option<(Notice, Instant)>> = Mutex::new(None);
@@ -55,6 +59,35 @@ pub fn newer_release(version: &[u8]) {
     show(Notice::NewerRelease);
 }
 
+// Who Invited names, as the player reads it; and how many invitations have been shown,
+// so that each one's picture is drawn anew.
+static INVITER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static INVITATIONS: AtomicU64 = AtomicU64::new(0);
+/// Shows from now that `name` invites this player to their game.
+pub fn invited(name: &[u8]) {
+    *INVITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = name.to_vec();
+    INVITATIONS.fetch_add(1, Relaxed);
+    show(Notice::Invited);
+}
+
+const INVITES: &str = " invites you to a game.";
+
+// "<name> invites you to a game.", the name cut short, with "...", where the whole would
+// not fit in `room` on the sheet.
+fn invited_title(sheet: &mut Sheet, room: f32) -> Vec<u8> {
+    let name = String::from_utf8_lossy(&INVITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).into_owned();
+    let mut kept: Vec<char> = name.chars().collect();
+    let whole = kept.len();
+    loop {
+        let shown: String = kept.iter().collect();
+        let title = format!("{shown}{}{INVITES}", if kept.len() < whole { "..." } else { "" }).into_bytes();
+        if kept.is_empty() || sheet.width(Font::Entry, &title) <= room {
+            return title;
+        }
+        kept.pop();
+    }
+}
+
 /// The notice, for a window of this height. False when there is none.
 pub fn picture(window_height: u32, image: &mut Image) -> bool {
     let shown = *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -70,6 +103,12 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
                 .concat();
             (3, &newer, b"To play in public lobbies, update it in the launcher.")
         }
+        // Its title is made once the sheet can measure it.
+        Notice::Invited => (
+            4 + (INVITATIONS.load(Relaxed) << 3),
+            b"",
+            b"To join, open the guide menu: Guide button or Home key.",
+        ),
     };
     // A 460 by 76 sheet, under a tenth of the window's height.
     let height = 56u32.max(window_height.wrapping_mul(9) / 100) & !1;
@@ -80,6 +119,13 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
     sheet.fill(0.0, 0.0, 460.0, 76.0, screen::EDGE);
     sheet.fill(2.0, 2.0, 458.0, 74.0, screen::BACK);
     sheet.fill(2.0, 2.0, 8.0, 74.0, screen::AMBER);
+    let invited;
+    let title = if notice == Notice::Invited {
+        invited = invited_title(&mut sheet, 460.0 - 24.0 - 12.0);
+        &invited[..]
+    } else {
+        title
+    };
     sheet.text(Font::Entry, 24.0, 6.0, screen::WHITE, title);
     sheet.text(Font::Small, 24.0, 44.0, screen::DIM, line);
     screen::dump("notice", image);

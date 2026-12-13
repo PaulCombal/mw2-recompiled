@@ -133,12 +133,19 @@ pub fn failed(result: vk::Result, at: &CStr) -> bool {
     if result == vk::Result::ERROR_DEVICE_LOST {
         static REPORTED: AtomicBool = AtomicBool::new(false);
         if !REPORTED.swap(true, Ordering::SeqCst) {
+            // Where the driver's own account of it is: the kernel log on Linux, whichever
+            // driver wrote it (amdgpu, i915, xe, nouveau, nvidia); Windows' timeout detection
+            // and recovery says nothing a player can read.
+            #[cfg(windows)]
+            const CAUSE: &[u8] = b"after a GPU page fault or a hang, or Windows' timeout detection and recovery";
+            #[cfg(not(windows))]
+            const CAUSE: &[u8] = b"after a GPU page fault or a hang; the kernel log, `journalctl -k`, has what the driver said";
             log_parts(&[
                 b"[E] vulkan: the device was lost at ",
                 at.to_bytes(),
-                b" -- the driver reset the GPU under this run (after a GPU page fault or a hang; \
-                  `journalctl -k | grep amdgpu` has the fault), and nothing submitted from here on will finish. \
-                  Ending the run.",
+                b" -- the driver reset the GPU under this run (",
+                CAUSE,
+                b"), and nothing submitted from here on will finish. Ending the run.",
             ]);
             let handler = *DEVICE_LOST.read().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(handler) = handler {

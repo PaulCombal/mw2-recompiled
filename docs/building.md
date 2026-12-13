@@ -748,7 +748,12 @@ balanced or best performance, the power plan and the energy saver; on Linux the
 platform profile, the frequency governor and the energy preference; a laptop's
 power limit is set in its firmware, where no system call reads it), graphics and
 displays, the game's own summary,
-and the log. An issue is public, so the log first loses the player's name, IP
+what `vulkaninfo --summary` says of the drivers and devices where the system has
+it (vulkan-tools on Linux, `System32`'s on Windows, never one beside the
+launcher): asked when the run starts, so that the report does not wait on it,
+stopped and left out if it has not ended within ten seconds, without the lines
+naming one card (its UUIDs) and with only the folders taken out, since its
+versions read as addresses to the log's scrub; and the log. An issue is public, so the log first loses the player's name, IP
 addresses, the session keys of a `connect` line, account numbers, other
 players' names, and the game's and the home folder's paths; the log as the
 game wrote it is deleted. GitHub's new-issue page is opened with the same

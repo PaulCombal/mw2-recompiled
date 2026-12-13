@@ -57,7 +57,7 @@ Read by every build; see [multiplayer.md](multiplayer.md).
 | `MW2_NAME=<name>` | lan and server: the player's name, instead of his profile's; the name of the first profile when it is made |
 | `MW2_LAN_PORT=<port>` | lan: the shared broadcast port (3074); lan and server: each copy's own port is the first free one above it |
 | `MW2_LAN_JOIN=<name>` | lan and server: joins that player's party or lobby when it is seen |
-| `MW2_LAN_ACCEPT=1` | lan and server: accepts invitations |
+| `MW2_LAN_ACCEPT=1` | lan and server, diagnostics builds only: accepts every invitation at once, for runs nobody is at the controls of; a player accepts one from the guide |
 | `MW2_STEAM_APPID=<id>` | steam: the app id to run as (480, Spacewar) |
 | `MW2_STEAM_ROOT=<path>` | steam: the Steam install to use, when it is not found or several are running |
 | `MW2_TRACE_ONLINE=1` | every datagram through the service (diagnostic) |

@@ -1,7 +1,9 @@
 // The Guide button's screen for the first controller, as the console's guide opened
 // over any game: who is playing, the time, what the title says the player is doing
 // (presence.rs), the network and the friends on it, then Resume, Invite friends
-// (friends.rs) and Quit to desktop. The keyboard's Home key is that button. The first
+// (friends.rs) and Quit to desktop; above them, while another player's invitation waits
+// (on LAN or a server, online::Service::invitation), Join that player's game, which
+// accepts it, as the console's guide did from its message. The keyboard's Home key is that button. The first
 // controller drives it; the others wait until it shuts. At the other controllers the
 // button opens the sign-in screen (signin.rs).
 
@@ -21,12 +23,14 @@ const B: u16 = 0x2000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
+    Join,
     Resume,
     Invite,
     Quit,
 }
-const ITEMS: [Item; 3] = [Item::Resume, Item::Invite, Item::Quit];
-const COUNT: i32 = ITEMS.len() as i32;
+const ITEMS: [Item; 4] = [Item::Join, Item::Resume, Item::Invite, Item::Quit];
+// The height of an item's row on the sheet.
+const ROW: f32 = 36.0;
 
 struct State {
     focus: i32,
@@ -37,6 +41,8 @@ struct State {
     presence: Vec<u8>,
     network: Vec<u8>,
     friends: FriendList,
+    /// whose invitation Join accepts; empty when none waits
+    inviter: Vec<u8>,
     held: [u16; USERS],
     swallow: [bool; USERS],
 }
@@ -48,6 +54,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     presence: Vec::new(),
     network: Vec::new(),
     friends: FriendList { version: 0, playing: Vec::new(), online: 0, offline: 0 },
+    inviter: Vec::new(),
     held: [0; USERS],
     swallow: [false; USERS],
 });
@@ -59,11 +66,32 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 impl State {
+    // The items shown: Join only while an invitation waits.
+    fn items(&self) -> Vec<Item> {
+        ITEMS.iter().copied().filter(|&item| item != Item::Join || !self.inviter.is_empty()).collect()
+    }
+
+    // Looks again for a waiting invitation; the focus stays on the item it was on, or
+    // goes to Resume when that was Join and Join is gone.
+    fn look_for_invitation(&mut self) {
+        let inviter = online::get().and_then(|service| service.invitation()).unwrap_or_default();
+        if inviter == self.inviter {
+            return;
+        }
+        let focused = self.items().get(self.focus as usize).copied();
+        self.inviter = inviter;
+        let items = self.items();
+        self.focus = focused.and_then(|item| items.iter().position(|&shown| shown == item)).unwrap_or(0) as i32;
+        VERSION.fetch_add(1, Relaxed);
+    }
+
     fn open(&mut self) {
         if !screen::claim(screen::Which::Guide) {
             return;
         }
         OPEN.store(true, Relaxed);
+        // On Join when an invitation waits: it is what the notice sent the player here for.
+        self.inviter = online::get().and_then(|service| service.invitation()).unwrap_or_default();
         self.focus = 0;
         self.confirming = false;
         VERSION.fetch_add(1, Relaxed);
@@ -85,7 +113,19 @@ impl State {
     }
 
     fn choose(&mut self) {
-        match ITEMS[self.focus as usize] {
+        let Some(&item) = self.items().get(self.focus as usize) else { return };
+        match item {
+            Item::Join => {
+                let inviter = self.inviter.clone();
+                if online::get().is_some_and(|service| service.accept_invitation(&inviter)) {
+                    log_info!("guide: the player joins the game they were invited to");
+                    self.shut(screen::Which::None);
+                } else {
+                    // It no longer stands, or another took its place: the guide stays
+                    // open and shows what there is now.
+                    self.look_for_invitation();
+                }
+            }
             Item::Resume => self.shut(screen::Which::None),
             Item::Invite => {
                 self.shut(screen::Which::Friends);
@@ -117,6 +157,22 @@ impl State {
         let playing = self.friends.playing.len();
         let plural = if playing == 1 { "" } else { "s" };
         format!("Steam: {playing} friend{plural} playing, {} online", self.friends.online).into_bytes()
+    }
+}
+
+// "Join <name>'s game", the name cut short, with "...", where the whole would not fit in
+// `room` on the sheet.
+fn join_label(sheet: &mut Sheet, inviter: &[u8], room: f32) -> Vec<u8> {
+    let name = String::from_utf8_lossy(inviter).into_owned();
+    let mut kept: Vec<char> = name.chars().collect();
+    let whole = kept.len();
+    loop {
+        let shown: String = kept.iter().collect();
+        let label = format!("Join {shown}{}'s game", if kept.len() < whole { "..." } else { "" }).into_bytes();
+        if kept.is_empty() || sheet.width(Font::Entry, &label) <= room {
+            return label;
+        }
+        kept.pop();
     }
 }
 
@@ -162,8 +218,13 @@ pub fn input(user: u32, buttons: u16) -> bool {
     if user != 0 {
         return true;
     }
+    // Not at A: A chooses what the picture shows, which choose checks against the service.
     if pressed & (DOWN | UP) != 0 {
-        state.focus = (state.focus + if pressed & DOWN != 0 { 1 } else { COUNT - 1 }) % COUNT;
+        state.look_for_invitation();
+    }
+    if pressed & (DOWN | UP) != 0 {
+        let count = state.items().len() as i32;
+        state.focus = (state.focus + if pressed & DOWN != 0 { 1 } else { count - 1 }) % count;
         state.confirming = false;
         VERSION.fetch_add(1, Relaxed);
     }
@@ -196,14 +257,18 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
     refresh(&mut state.presence, presence::text(0));
     let network = state.network(online::get());
     refresh(&mut state.network, network);
+    state.look_for_invitation();
+    let items = state.items();
 
-    // A 450 by 300 sheet, under half the window's height.
-    let height = 200u32.max(window_height.wrapping_mul(46) / 100) & !1;
+    // A 450 by 300 sheet, under half the window's height; a row taller with Join.
+    let extra = (items.len() - 3) as f32 * ROW;
+    let sheet_height = 300.0 + extra;
+    let height = ((200u32.max(window_height.wrapping_mul(46) / 100) as f32 * sheet_height / 300.0) as u32) & !1;
     let version = VERSION.load(Relaxed);
     if image.version == version && image.height == height {
         return true;
     }
-    let mut sheet = Sheet::new(image, height, 450.0, 300.0, version);
+    let mut sheet = Sheet::new(image, height, 450.0, sheet_height, version);
     let name = online::get().map(|service| service.local_name()).filter(|name| !name.is_empty());
     sheet.frame(&name.unwrap_or_else(|| signin::first().name));
     let clock_width = sheet.width(Font::Entry, &state.clock);
@@ -214,14 +279,16 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
     sheet.text(Font::Small, 29.0, 90.0, screen::DIM, &state.network);
     sheet.fill(28.0, 124.0, 422.0, 125.0, screen::EDGE);
 
-    for (i, &item) in ITEMS.iter().enumerate() {
-        let top = 140.0 + i as f32 * 36.0;
+    let join = join_label(&mut sheet, &state.inviter, 422.0 - 28.0);
+    for (i, &item) in items.iter().enumerate() {
+        let top = 140.0 + i as f32 * ROW;
         let chosen = i as i32 == state.focus;
         if chosen {
             sheet.fill(2.0, top, 448.0, top + 34.0, screen::BAR);
             sheet.fill(2.0, top, 8.0, top + 34.0, screen::AMBER);
         }
         let label: &[u8] = match item {
+            Item::Join => &join,
             Item::Resume => b"Resume",
             Item::Invite => b"Invite friends",
             Item::Quit if state.confirming => b"Quit to desktop? A again to quit",
@@ -229,7 +296,7 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
         };
         sheet.text(Font::Entry, 28.0, top + 2.0, if chosen { screen::WHITE } else { screen::DIM }, label);
     }
-    sheet.buttons(272.0, &[("A", "Select"), ("B", "Back")]);
+    sheet.buttons(272.0 + extra, &[("A", "Select"), ("B", "Back")]);
     screen::dump("guide", image);
     true
 }
