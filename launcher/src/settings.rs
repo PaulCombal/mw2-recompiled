@@ -443,6 +443,43 @@ pub fn set_network(network: Network) {
     keep("MW2_NETWORK", if network == Network::None { b"" } else { NETWORK_VALUES[network as usize].as_bytes() });
 }
 
+// ---- voice chat ---------------------------------------------------------------------
+
+/// MW2_VOICE: off, the default, never opens the microphone; open sends what it hears;
+/// push sends it while T is held (src/runtime/kernel/voice.rs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Voice {
+    Off,
+    Open,
+    Push,
+}
+
+const VOICE_VALUES: [&str; 3] = ["off", "open", "push"];
+
+pub fn current_voice() -> Voice {
+    let kept = get("MW2_VOICE").unwrap_or_default();
+    match VOICE_VALUES.iter().position(|value| value.as_bytes() == kept.as_slice()) {
+        Some(1) => Voice::Open,
+        Some(2) => Voice::Push,
+        _ => Voice::Off,
+    }
+}
+
+pub fn set_voice(voice: Voice) {
+    keep("MW2_VOICE", if voice == Voice::Off { b"" } else { VOICE_VALUES[voice as usize].as_bytes() });
+}
+
+/// MW2_VOICE_DEVICE: the recording device voice chat uses, by the name SDL gives it; None
+/// for the system's default.
+pub fn voice_device() -> Option<Vec<u8>> {
+    get("MW2_VOICE_DEVICE").filter(|name| !name.is_empty())
+}
+
+pub fn set_voice_device(name: Option<&[u8]>) {
+    keep("MW2_VOICE_DEVICE", name.unwrap_or_default());
+}
+
 pub fn server() -> Vec<u8> {
     get("MW2_SERVER").unwrap_or_default()
 }

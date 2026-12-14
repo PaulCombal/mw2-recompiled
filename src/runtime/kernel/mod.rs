@@ -18,6 +18,7 @@ mod sync;
 pub mod sync_objects;
 pub mod threads;
 mod video;
+mod voice;
 pub mod xam;
 pub mod xma;
 
@@ -313,13 +314,21 @@ pub fn call_guest(caller: &PPCContext, memory: Memory, address: u32, a0: u32, a1
         log_warn!("CallGuest: no recompiled function at %08X", address);
         return;
     };
+    run_guest_with(caller, &[a0, a1, a2], |ctx| function.call(ctx, memory));
+}
+
+/// What call_guest does around a call: `run` makes the call, with up to eight arguments
+/// in r3 on.
+pub fn run_guest_with(caller: &PPCContext, arguments: &[u32], run: impl FnOnce(&mut PPCContext)) {
     let mut ctx = guest::blank_context();
     // Leave the caller's frame and its 64-byte red zone untouched.
     ctx.r1.u64 = u64::from(caller.r1.as_u32().wrapping_sub(0x400) & !0xF);
     ctx.r13.u64 = u64::from(caller.r13.as_u32());
-    ctx.r3.u64 = u64::from(a0);
-    ctx.r4.u64 = u64::from(a1);
-    ctx.r5.u64 = u64::from(a2);
+    let registers = [&mut ctx.r3, &mut ctx.r4, &mut ctx.r5, &mut ctx.r6, &mut ctx.r7, &mut ctx.r8, &mut ctx.r9, &mut ctx.r10];
+    debug_assert!(arguments.len() <= registers.len());
+    for (register, argument) in registers.into_iter().zip(arguments) {
+        register.u64 = u64::from(*argument);
+    }
     // The caller's code keeps its own idea of the float mode (whether denormals flush:
     // on for vector code, off for scalar) and only switches when it thinks the mode
     // differs. The console keeps the two in separate registers, FPSCR and VSCR; x86 has
@@ -329,7 +338,7 @@ pub fn call_guest(caller: &PPCContext, memory: Memory, address: u32, a0: u32, a1
     // from then on. So the caller gets the register back as it left it.
     let before = guest::host_float_mode();
     guest::load_float_mode(&mut ctx);
-    function.call(&mut ctx, memory);
+    run(&mut ctx);
     if guest::host_float_mode() != before {
         guest::set_host_float_mode(before);
     }

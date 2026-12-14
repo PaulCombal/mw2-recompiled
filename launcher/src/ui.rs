@@ -91,7 +91,8 @@ impl Entry {
 
 /// The cards' emblems: a screen for this computer only, three linked boxes for the local
 /// network, a rack for a server, Steam's logo without its disc, rank chevrons for a
-/// profile.
+/// profile; a microphone for voice chat, struck through when off, beside a key for push
+/// to talk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Emblem {
     Computer,
@@ -99,6 +100,9 @@ pub enum Emblem {
     Server,
     Steam,
     Profile,
+    MicrophoneOff,
+    Microphone,
+    PushToTalk,
 }
 
 /// A card under the heading in the look of the game's callsigns: an emblem, a name and a
@@ -138,6 +142,7 @@ pub struct Frame {
     pub features: Vec<Vec<u8>>,
 
     pub slider: f32,              // a setting with a range: where it is on its track, 0 to 1
+    pub meter: f32,               // a microphone's level, 0 to 1, or below zero for none
     pub fov: f32,                 // and the field of view the pane shows a picture of (preview.rs),
     pub aspect: f32,              // at the game picture's shape
     pub picture: Option<Texture>, // a picture above the text, 16:9
@@ -165,6 +170,7 @@ impl Default for Frame {
             cards: Vec::new(),
             features: Vec::new(),
             slider: -1.0,
+            meter: -1.0,
             fov: 0.0,
             aspect: 16.0 / 9.0,
             picture: None,
@@ -260,7 +266,35 @@ fn draw_emblem(draw: &mut DrawList, steam: Option<Texture>, emblem: Emblem, at: 
                 draw.path_stroke(colour, false, line * 1.6);
             }
         }
+        Emblem::MicrophoneOff | Emblem::Microphone => {
+            microphone(draw, &p, 6.0, colour, line);
+            if emblem == Emblem::MicrophoneOff {
+                draw.add_line(p(1.0, 1.0), p(11.0, 11.0), colour, line * 1.4);
+            }
+        }
+        Emblem::PushToTalk => {
+            microphone(draw, &p, 4.5, colour, line);
+            // A key, as on the keyboard, beside it.
+            draw.add_rect(p(8.0, 6.5), p(12.0, 10.5), colour, u * 0.8, line);
+            draw.add_line(p(9.2, 7.8), p(10.8, 7.8), colour, line);
+            draw.add_line(p(10.0, 7.8), p(10.0, 9.4), colour, line);
+        }
     }
+}
+
+// A microphone standing on its base, centred on `x` of the emblem's 12 units: its head,
+// the cradle under it, the stand.
+fn microphone(draw: &mut DrawList, p: &impl Fn(f32, f32) -> Point, x: f32, colour: u32, line: f32) {
+    let u = p(1.0, 0.0).x - p(0.0, 0.0).x;
+    draw.add_rect(p(x - 1.8, 0.5), p(x + 1.8, 7.0), colour, u * 1.8, line);
+    const STEPS: i32 = 10;
+    for step in 0..=STEPS {
+        let angle = std::f32::consts::PI * step as f32 / STEPS as f32;
+        draw.path_line_to(p(x + 3.2 * angle.cos(), 5.0 + 3.6 * angle.sin()));
+    }
+    draw.path_stroke(colour, false, line);
+    draw.add_line(p(x, 8.6), p(x, 11.0), colour, line);
+    draw.add_line(p(x - 2.2, 11.0), p(x + 2.2, 11.0), colour, line);
 }
 
 // ---- the smoke: value noise, summed over a few octaves -------------------------------
@@ -734,6 +768,14 @@ pub fn draw(
             WHITE,
         );
         py += knob * 2.0 + s(12.0);
+    }
+    if frame.meter >= 0.0 {
+        // A bar as wide as the slider's track, filled as far as the level.
+        let (width, bar) = (s(416.0), s(8.0));
+        let at = left + width * std_clamp(frame.meter, 0.0, 1.0);
+        draw.add_rect_filled(point(left, py), point(left + width, py + bar), rgba(0, 0, 0, 150), 0.0);
+        draw.add_rect_filled(point(left, py), point(at, py + bar), AMBER, 0.0);
+        py += bar + s(16.0);
     }
     if frame.fov > 0.0 {
         let (min, max) = (point(left, py), point(left + s(416.0), py + s(416.0) / frame.aspect));

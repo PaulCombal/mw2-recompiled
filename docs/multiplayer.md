@@ -545,6 +545,47 @@ the launcher's NETWORK (`src/runtime/notice.rs`). The title asks for that screen
 nowhere else; the privilege checks it makes every frame are no sign of a player
 wanting Live.
 
+## Voice chat
+
+The title links the Xbox voice engine (XHV) into itself. It records, detects
+speech, encodes and decodes, sends its 10-byte voice packets on the game's own
+socket, where the online service carries them with the rest, and plays remote
+voices in its own sound mix. Of XAM it asks the headset alone, through four
+imports, which `src/runtime/kernel/voice.rs` answers:
+
+- `XamVoiceCreate(user, 15, &handle)` when a local player joins a voice
+  session, and `XamVoiceClose` when they leave it.
+- `XamVoiceSubmitPacket(handle, direction, packet)`: direction 1 is a buffer for
+  20 ms of microphone, direction 0 a frame for the headset's earpiece. XAM marks
+  a packet pending and completes it later by writing its status.
+- `XamVoiceHeadsetPresent(handle)`, which the engine's thread calls every 10 ms
+  before it reads any status: the microphone's packets are completed there, on
+  that thread, at 16 kHz, encoded with the title's own ADPCM codec
+  (`T_XHV_Codec`, from the state at `T_DATA_XhvCodecStart`), so both ends run
+  the same code. It reports a headset while a microphone, or `MW2_VOICE_FILE`, is open, which the
+  lobby's headset icon shows.
+
+`MW2_VOICE` says what the microphone does. `off`, the default, opens none, and
+the engine is given silence at a microphone's pace. `open` is the console's open
+microphone: the engine's speech detection decides when the player talks. `push`
+gives the engine silence except while T is held in the game's window. The
+microphone is the first player's: the recording device `MW2_VOICE_DEVICE`
+names, through SDL, or the default one when it is unset or names none plugged
+in. The launcher's VOICE CHAT entry, on GRAPHICS & AUDIO and on the quick
+setup's second step, writes `MW2_VOICE`: OFF removes the line. Its MICROPHONE
+entry, on GRAPHICS & AUDIO, goes round DEFAULT and the devices SDL lists,
+sorted by name, as SDL renumbers them every run, and while it is chosen opens
+the device for a level meter (`launcher/src/microphone.rs`).
+
+Remote voices play whatever `MW2_VOICE` says. The dashboard's voice settings,
+which the engine reads and nothing writes, answer not muted, through the
+speakers, volume 100 (`src/runtime/kernel/profile.rs`): unset, they would read
+as volume 0. Through the speakers, the voices are in the game's mix, and the
+earpiece's frames are completed unplayed. The engine registers a talker only with
+the communications privilege, which the runtime gives the first player when a
+network is chosen: with `MW2_NETWORK=none`, and for the profiles signed in at
+the other controllers, there is no voice.
+
 ## Switches
 
 | switch | effect |
@@ -560,5 +601,6 @@ wanting Live.
 | `MW2_STEAM_ROOT=<path>` | steam: the install to use, the folder holding `linux64/steamclient.so`, or `steamclient64.dll` on Windows; on Linux a Steam must be running from it |
 | `MW2_STEAM_APPID` | steam: the app id to run as (480) |
 | `MW2_TRACE_ONLINE=1` | log every datagram (diagnostic builds) |
+| `MW2_VOICE=off\|open\|push` | voice chat's microphone: none (default), open, or push to talk on T |
 
 The full list is in [switches.md](switches.md).

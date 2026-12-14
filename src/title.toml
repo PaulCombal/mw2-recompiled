@@ -451,6 +451,12 @@ T_Menus_OpenByName              = "sub_822F0020"
 T_Com_SetLocalizedErrorMessage  = "sub_8227F940"   # (text): localized, copied into com_errorMessage
 T_STR_ErrorPopmenuLobby         = 0x82050D70       # "error_popmenu_lobby"
 
+# the Xbox voice engine's G.721-style ADPCM codec (src/runtime/kernel/voice.rs):
+# (mode 0 encode / 1 decode, in, out, samples, 54-byte state), and the state it
+# starts from at each XamVoiceCreate
+T_XHV_Codec              = "sub_823B94B8"
+T_DATA_XhvCodecStart     = 0x82066410
+
 [sp.tu6]
 
 T_ENTRY_POINT = 0x82370940   # the XEX header's ENTRY_POINT

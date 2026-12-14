@@ -12,6 +12,7 @@ use crate::draw::{DrawList, Texture, point};
 use crate::driver;
 use crate::input::{Input, Key};
 use crate::maps::{self, Map};
+use crate::microphone::{self, Meter};
 use crate::mods;
 use crate::play::{CAMPAIGN, LAUNCHER, MULTIPLAYER};
 use crate::precompile::{self, Pass};
@@ -83,6 +84,9 @@ pub enum Action {
     Shadows,
     FpsLimit,
     Fov,
+    // and the audio's: voice chat, and the microphone it records.
+    NextVoice,
+    NextMicrophone,
     // The network screen: which service, and the server's address and password, typed.
     Network,
     NextNetwork,
@@ -129,12 +133,15 @@ pub enum Action {
     PlayAnyway,
     DriverBack,
     DriverPage,
-    // The quick setup after the first install: the picture, then the network.
+    // The quick setup after the first install: the picture, then the network and voice chat.
     SetupNext,
     SetupSkip,
     SetupBack,
     SetupDone,
 }
+
+// The second step of the quick setup's DONE: after NETWORK and VOICE CHAT.
+const SETUP_DONE: i32 = 2;
 
 // More than any screen has, so that a screen's list never moves while it is filled.
 const MOST_ENTRIES: usize = 32;
@@ -513,6 +520,72 @@ fn network_features(network: settings::Network) -> &'static [&'static str] {
     }
 }
 
+// How many bytes of whole words, with the space after them, all the names start with;
+// 0 for fewer than two names.
+fn shared_words(names: &[Vec<u8>]) -> usize {
+    let [first, rest @ ..] = names else { return 0 };
+    if rest.is_empty() {
+        return 0;
+    }
+    let same = rest.iter().map(|name| first.iter().zip(name).take_while(|(a, b)| a == b).count()).min().unwrap_or(0);
+    first[..same].iter().rposition(|&byte| byte == b' ').map_or(0, |space| space + 1)
+}
+
+fn voice_name(voice: settings::Voice) -> &'static str {
+    match voice {
+        settings::Voice::Off => "OFF",
+        settings::Voice::Open => "OPEN MIC",
+        settings::Voice::Push => "PUSH TO TALK",
+    }
+}
+
+const VOICES: [settings::Voice; 3] = [settings::Voice::Off, settings::Voice::Open, settings::Voice::Push];
+
+fn voice_card(voice: settings::Voice, label: &[u8], chosen: Option<bool>) -> Card {
+    let (emblem, name, title): (Emblem, &[u8], &[u8]) = match voice {
+        settings::Voice::Off => (Emblem::MicrophoneOff, b"VOICE CHAT OFF", b"MICROPHONE NEVER OPENED"),
+        settings::Voice::Open => (Emblem::Microphone, b"OPEN MIC", b"SENT WHEN YOU SPEAK"),
+        settings::Voice::Push => (Emblem::PushToTalk, b"PUSH TO TALK", b"HOLD T TO TALK"),
+    };
+    Card { emblem, name: name.to_vec(), title: title.to_vec(), label: label.to_vec(), chosen }
+}
+
+// What voice chat does in each mode (src/runtime/kernel/voice.rs, docs/multiplayer.md).
+fn voice_features(voice: settings::Voice) -> &'static [&'static str] {
+    const HEAR: &str = "You hear the players who talk";
+    const NETWORK: &str = "On LAN, SERVER and STEAM, not NONE";
+    match voice {
+        settings::Voice::Off => &[HEAR, "Your microphone is never opened", NETWORK],
+        settings::Voice::Open => &[HEAR, "The others hear you when you speak", NETWORK],
+        settings::Voice::Push => &[HEAR, "The others hear you while T is held", NETWORK],
+    }
+}
+
+// The VOICE CHAT entry's text, on the quick setup and on GRAPHICS & AUDIO.
+fn voice_text(voice: settings::Voice) -> Vec<u8> {
+    let about = match voice {
+        settings::Voice::Off => "OFF: the microphone is never opened. You still hear the players who talk.",
+        settings::Voice::Open => {
+            "OPEN MIC: the microphone is open, and the game sends your voice when it hears you speak, as with a \
+             headset on the console."
+        }
+        settings::Voice::Push => {
+            "PUSH TO TALK: the others hear you while T is held on the keyboard. No controller button does it."
+        }
+    };
+    let without = if settings::current_network() == settings::Network::None {
+        "NETWORK is NONE: nobody hears anyone until another network is chosen.\n\n"
+    } else {
+        ""
+    };
+    cat!(
+        without,
+        about,
+        "\n\nChoose to go to the next: OFF, OPEN MIC, PUSH TO TALK. Voice chat reaches the players in your lobby and \
+         match, over the NETWORK, and theirs comes out of the game's sound."
+    )
+}
+
 // The mod screen's choice goes ENABLED SP, ENABLED MP, ENABLED BOTH, DISABLED, round; for a
 // mod its mod.toml says is for one game, ENABLED for that game and DISABLED.
 fn next_game(game: Option<mods::ModGame>, made_for: mods::ModGame) -> Option<mods::ModGame> {
@@ -696,6 +769,10 @@ struct App {
     first_install: bool,       // the install running is the first, onto a launcher never set up
     setup_step: u8,            // the quick setup's step shown, 1 or 2; 0 when none
     setup_screen: (u32, u32),  // the screen it read, in pixels; 0x0 when it could not
+    microphones: Vec<Vec<u8>>, // the recording devices' names, read as GRAPHICS & AUDIO opens and on MICROPHONE
+    // MICROPHONE's meter, open while the entry is chosen: the device it is for, or SDL's
+    // reason none opened.
+    meter: Option<(Option<Vec<u8>>, Result<Meter, Vec<u8>>)>,
     recording_since: Instant,
     game_checked: Instant,
     focus: i32,
@@ -733,6 +810,8 @@ impl App {
             game_running: false,
             report_screen: false,
             graphics_screen: false,
+            microphones: Vec::new(),
+            meter: None,
             network_screen: false,
             maps_screen: false,
             maps_warning: false,
@@ -909,7 +988,7 @@ impl App {
         self.message_is_error = false;
         // On NEXT, or the second step's DONE, so that choosing straight away takes what was
         // picked.
-        self.focus = if suited.is_some() { 3 } else { 1 };
+        self.focus = if suited.is_some() { 3 } else { SETUP_DONE };
         self.focus_placed = true;
     }
 
@@ -1052,6 +1131,9 @@ impl App {
                 self.profile_screen = action == Action::Profile;
                 self.report_screen = action == Action::Report;
                 self.graphics_screen = action == Action::Graphics;
+                if self.graphics_screen {
+                    self.microphones = microphone::names();
+                }
                 self.network_screen = action == Action::Network;
                 self.maps_screen = action == Action::Maps;
                 self.maps_warning = false;
@@ -1103,8 +1185,8 @@ impl App {
             }
             Action::SetupNext => {
                 self.setup_step = 2;
-                // On DONE: a second press leaves the network as it is.
-                self.focus = 1;
+                // On DONE: a second press leaves the network and voice chat as they are.
+                self.focus = SETUP_DONE;
                 self.focus_placed = true;
             }
             Action::SetupBack => {
@@ -1116,11 +1198,13 @@ impl App {
             }
             Action::SetupSkip => {
                 // The console's picture, written, so that the setup is not offered again, and
-                // the multiplayer on this computer only, as SKIP SETUP says: a network chosen
-                // on the second step and gone BACK from is not kept.
+                // the multiplayer on this computer only and the microphone off, as SKIP SETUP
+                // says: a network or voice chat chosen on the second step and gone BACK from is
+                // not kept.
                 settings::set_fullscreen(false);
                 settings::set_resolution(settings::Ratio::Wide, 0);
                 settings::set_network(settings::Network::None);
+                settings::set_voice(settings::Voice::Off);
                 self.end_quick_setup();
             }
             Action::SetupDone => self.end_quick_setup(),
@@ -1333,6 +1417,27 @@ impl App {
                     settings::Network::Steam => settings::Network::None,
                 };
                 settings::set_network(next);
+            }
+            Action::NextVoice => {
+                let next = match settings::current_voice() {
+                    settings::Voice::Off => settings::Voice::Open,
+                    settings::Voice::Open => settings::Voice::Push,
+                    settings::Voice::Push => settings::Voice::Off,
+                };
+                settings::set_voice(next);
+            }
+            Action::NextMicrophone => {
+                // DEFAULT, then each device listed now, round; one kept that is not listed
+                // goes to the first.
+                self.microphones = microphone::names();
+                let kept = settings::voice_device();
+                let at = kept.as_ref().and_then(|name| self.microphones.iter().position(|each| each == name));
+                let next = match at {
+                    None if kept.is_none() => self.microphones.first(),
+                    None => None,
+                    Some(at) => self.microphones.get(at + 1),
+                };
+                settings::set_voice_device(next.map(Vec::as_slice));
             }
             Action::ServerAddress => self.start_typing(Field::Server, settings::server()),
             Action::ServerPassword => self.start_typing(Field::Password, settings::server_password()),
@@ -1790,7 +1895,7 @@ impl App {
         entries
     }
 
-    // The graphics screen.
+    // The graphics and audio screen.
     fn graphics_entries(&self) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
         const NEXT_START: &str =
@@ -1957,13 +2062,69 @@ impl App {
                 "\n\nWider shows more and needs a faster computer."
             ),
         ));
+        let voice = settings::current_voice();
+        let mut chat = Entry::new(
+            Action::NextVoice,
+            cat!("VOICE CHAT ", voice_name(voice)),
+            "VOICE CHAT",
+            cat!(voice_text(voice), " It applies from the next time the multiplayer is started."),
+        );
+        chat.shown.rule_above = true;
+        entries.push(chat);
+        entries.push(self.microphone_entry());
         let mut back = Entry::new(Action::Back, "BACK", "", "");
         back.shown.rule_above = true;
         entries.push(back);
         entries
     }
 
-    // The quick setup after the first install: the picture, then the network.
+    // MICROPHONE: which recording device voice chat uses, and, while chosen, its level.
+    fn microphone_entry(&self) -> Entry {
+        let kept = settings::voice_device();
+        let listed = kept.as_ref().is_none_or(|name| self.microphones.contains(name));
+        // In the list, a name without the words every device's name starts with (often
+        // the sound card's), cut when still long; the text gives it whole.
+        let shared = shared_words(&self.microphones);
+        let short = |name: &[u8]| -> Vec<u8> {
+            let prefix = self.microphones.first().map_or(&[][..], |first| &first[..shared]);
+            let cut = if name.starts_with(prefix) && name.len() > shared { &name[shared..] } else { name };
+            let upper = cut.to_ascii_uppercase();
+            const LONGEST: usize = 20;
+            if upper.len() > LONGEST { cat!(&upper[..LONGEST - 3], "...") } else { upper }
+        };
+        let now = match &kept {
+            None => b"the system's default".to_vec(),
+            Some(name) if listed => name.clone(),
+            Some(name) => cat!(name, ", which is not plugged in: the game uses the default one"),
+        };
+        let others = self.microphones.iter().fold(b"DEFAULT".to_vec(), |all, name| cat!(all, ", ", name));
+        let opened = match &self.meter {
+            Some((_, Err(reason))) => cat!("\n\nIt cannot be opened: ", reason, "."),
+            _ => b"\n\nWhile this entry is chosen, the bar shows what it hears: speak to see it move.".to_vec(),
+        };
+        let privacy: &str = if cfg!(windows) {
+            " If it stays still, Windows' Settings, Privacy & security, Microphone must let desktop apps use it."
+        } else {
+            ""
+        };
+        Entry::new(
+            Action::NextMicrophone,
+            cat!("MICROPHONE ", kept.as_deref().map_or(b"DEFAULT".to_vec(), short)),
+            "MICROPHONE",
+            cat!(
+                "The microphone voice chat records: now ",
+                now,
+                ".\n\nChoose to go to the next: ",
+                others,
+                ".",
+                opened,
+                privacy,
+                " It applies from the next time the multiplayer is started."
+            ),
+        )
+    }
+
+    // The quick setup after the first install: the picture, then the network and voice chat.
     fn quick_setup_entries(&self) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
         if self.setup_step == 1 {
@@ -1985,7 +2146,7 @@ impl App {
                 ratio_name(ratio),
                 ".\n\n"
             );
-            const LATER: &str = "\n\nGRAPHICS has larger resolutions, which are sharper and need a faster graphics \
+            const LATER: &str = "\n\nGRAPHICS & AUDIO has larger resolutions, which are sharper and need a faster graphics \
                                  card, and the rest: antialiasing, shadows, the frame rate and the field of view. \
                                  While playing, F8 switches between fullscreen and a window.";
             entries.push(Entry::new(
@@ -2013,12 +2174,12 @@ impl App {
                 Action::SetupSkip,
                 "SKIP SETUP",
                 HEADING,
-                "Keeps the console's picture, 1280x720 in a window, and plays the multiplayer on this computer only.\n\n\
-                 GRAPHICS and NETWORK change them any time.",
+                "Keeps the console's picture, 1280x720 in a window, plays the multiplayer on this computer only and \
+                 leaves the microphone off.\n\nGRAPHICS & AUDIO and NETWORK change them any time.",
             ));
             return entries;
         }
-        const HEADING: &str = "QUICK SETUP 2 OF 2: PLAYING ONLINE";
+        const HEADING: &str = "QUICK SETUP 2 OF 2: ONLINE AND VOICE CHAT";
         let network = settings::current_network();
         let about: &str = match network {
             settings::Network::None => {
@@ -2044,6 +2205,13 @@ impl App {
                  NETWORK changes it any time."
             ),
         ));
+        let voice = settings::current_voice();
+        entries.push(Entry::new(
+            Action::NextVoice,
+            cat!("VOICE CHAT ", voice_name(voice)),
+            HEADING,
+            cat!(voice_text(voice), " GRAPHICS & AUDIO changes it any time."),
+        ));
         let mut done = Entry::new(
             Action::SetupDone,
             "DONE",
@@ -2051,10 +2219,16 @@ impl App {
             cat!(
                 "The multiplayer plays on ",
                 network_name(network),
+                match voice {
+                    settings::Voice::Off => ", with voice chat off",
+                    settings::Voice::Open => ", with an open mic",
+                    settings::Voice::Push => ", with push to talk on T",
+                },
                 ". The game's shaders are compiled next, once, and then it is ready to play."
             ),
         );
         done.shown.rule_above = true;
+        debug_assert_eq!(entries.len(), SETUP_DONE as usize);
         entries.push(done);
         if self.setup_has_picture() {
             entries.push(Entry::new(Action::SetupBack, "BACK", HEADING, "Back to the picture."));
@@ -3001,10 +3175,10 @@ impl App {
         let at = add(
             &mut entries,
             Action::Graphics,
-            "GRAPHICS",
+            "GRAPHICS & AUDIO",
             true,
-            "GRAPHICS",
-            b"Fullscreen or a window, the size the game draws at, its antialiasing, texture filtering and shadows, how many frames a second and how wide its view is.".to_vec(),
+            "GRAPHICS & AUDIO",
+            b"Fullscreen or a window, the size the game draws at, its antialiasing, texture filtering and shadows, how many frames a second and how wide its view is; and voice chat.".to_vec(),
         );
         entries[at].shown.rule_above = true;
         add(
@@ -3324,7 +3498,18 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             frame.focus = app.focus;
             let current = &entries[app.focus as usize];
             frame.heading = current.heading.clone();
-            if app.network_screen || app.setup_step == 2 {
+            if current.action == Action::NextVoice {
+                // Every mode of voice chat, the one kept marked, and what it does.
+                let voice = settings::current_voice();
+                frame.cards = VOICES
+                    .iter()
+                    .map(|&each| {
+                        let chosen = each == voice;
+                        voice_card(each, if chosen { b"ACTIVE" } else { b"" }, Some(chosen))
+                    })
+                    .collect();
+                frame.features = voice_features(voice).iter().map(|feature| feature.as_bytes().to_vec()).collect();
+            } else if app.network_screen || app.setup_step == 2 {
                 // Every network, the one the multiplayer plays on marked, and what it allows.
                 let network = settings::current_network();
                 frame.cards = NETWORKS
@@ -3335,6 +3520,21 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     })
                     .collect();
                 frame.features = network_features(network).iter().map(|feature| feature.as_bytes().to_vec()).collect();
+            }
+            // MICROPHONE's meter: the kept device opened while the entry is chosen, and
+            // again when the choice changes; closed as soon as another is.
+            if current.action == Action::NextMicrophone {
+                let wanted = settings::voice_device();
+                if app.meter.as_ref().is_none_or(|(opened, _)| *opened != wanted) {
+                    app.meter = None;
+                    app.microphones = microphone::names();
+                    app.meter = Some((wanted.clone(), Meter::open(wanted.as_deref())));
+                }
+                if let Some((_, Ok(meter))) = &mut app.meter {
+                    frame.meter = meter.level();
+                }
+            } else {
+                app.meter = None;
             }
             if (current.action == Action::PlayCampaign || current.action == Action::PlayMultiplayer)
                 && current.shown.enabled

@@ -40,6 +40,15 @@ const VALUE: u32 = 32;
 const DATA: u32 = 36;
 const SOURCE_TITLE: u32 = 2;
 
+// The dashboard's voice settings, which the multiplayer's voice engine reads and nothing
+// here writes: muted, voice through the speakers, volume. The engine takes the value at
+// +32 whatever the source, so "not set" would be volume 0, silence. These are not muted
+// and full volume, as the engine's own fallback when the read fails, and through the
+// speakers, where its fallback says the headset: remote voices are then in the game's mix,
+// and the headset's earpiece is not played (voice.rs).
+const SOURCE_DEFAULT: u32 = 1;
+const VOICE_DEFAULTS: [(u32, u32); 3] = [(0x1004_000C, 0), (0x1004_000D, 1), (0x1004_000E, 100)];
+
 // The type is the top nibble of the setting id: 6 is a byte blob, and everything else
 // fits in the eight bytes at +32.
 const BINARY: u32 = 6;
@@ -204,8 +213,14 @@ kernel_import!(XamUserReadProfileSettings, |ctx, memory| {
         memory.zero(address, STRIDE);
         memory.store_u32(address + USER, user);
         memory.store_u32(address + ID, id);
-        // Not found: the source stays zero, not set.
-        let Some(setting) = settings.get(&id) else { continue };
+        let Some(setting) = settings.get(&id) else {
+            // Not found: the source stays zero, not set, but for the voice settings.
+            if let Some(&(_, value)) = VOICE_DEFAULTS.iter().find(|(voice, _)| *voice == id) {
+                memory.store_u32(address + SOURCE, SOURCE_DEFAULT);
+                memory.store_u32(address + VALUE, value);
+            }
+            continue;
+        };
         memory.store_u32(address + SOURCE, setting.source);
         if binary(id) {
             let length = setting.bytes.len() as u32;

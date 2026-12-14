@@ -262,6 +262,11 @@ const KEYS: [(sdl::Scancode, u16); 13] = [
     (sdl::Scancode::HOME, signin::GUIDE),
 ];
 
+/// Whether voice chat's push-to-talk key, T, is held in the game's window.
+pub(super) fn talk_key_held() -> bool {
+    sdl::keys_down(&[sdl::Scancode::T]).is_some_and(|down| down[0])
+}
+
 fn keyboard_buttons() -> u16 {
     let codes = KEYS.map(|(code, _)| code);
     let Some(down) = sdl::keys_down(&codes) else { return 0 };

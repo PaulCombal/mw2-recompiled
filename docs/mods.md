@@ -509,12 +509,17 @@ releases apart keeps mods apart ([multiplayer.md](multiplayer.md#versions)):
   title reads, and the host turns the byte into another unless its own number is there,
   so that the title refuses the player ("coopReject COOP_WRONGPROTOCOL",
   `src/hooks/coop_version.rs`). The joining copy sends that message again with its other
-  messages for as long as it is in the lobby, so the number is looked for after the name,
-  not at the packet's end. A copy of an older release sends none and is refused too: co-op,
-  which had no version check, is now kept to one release as the multiplayer is. Measured
-  with two copies on lan, the host's `listen` and a LAN invitation accepted: without mods,
-  and with the same mod, the player joined the lobby (`Adding xuid ... (slot 1)`); with a
-  mod on one copy only, the host refused it and the player saw `COOP_WRONGPROTOCOL`.
+  messages until the host acknowledges it, so the number is looked for after the name,
+  not at the packet's end. Those resends are a bundle, a sequence byte and a command per
+  message, which the host reads one after the other from where the last command's handler
+  stopped; the title's handler stops before the number, so the host steps over it, or it
+  would be read as a command of its own, take the next message (`coopAcceptAck`) with it
+  and leave the host acknowledging a sequence byte made of its bytes. A copy of an older
+  release sends none and is refused too: co-op, which had no version check, is now kept
+  to one release as the multiplayer is. Measured with two copies on lan, the host's
+  `listen` and a LAN invitation accepted: without mods, and with the same mod, the player
+  joined the lobby (`Adding xuid ... (slot 1)`); with a mod on one copy only, the host
+  refused it and the player saw `COOP_WRONGPROTOCOL`.
 
 The log says what the mods come to online (`mods: online, ... hashed in 2 ms`, for a
 228 KB fastfile), and the host what it decided (`co-op: refusing a player ...`).

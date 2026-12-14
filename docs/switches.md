@@ -11,7 +11,7 @@ it first thing (`src/runtime/settings.rs`) and sets each `MW2_` switch the
 environment does not already have, so a variable given on the command line
 decides. The launcher writes its own settings there (FULLSCREEN is
 `MW2_FULLSCREEN`, ASPECT RATIO and RESOLUTION are `MW2_RENDER` and `MW2_SCALE`, STRETCH is `MW2_STRETCH`, ANTIALIASING is `MW2_MSAA` or
-`MW2_NO_MSAA`, ANISOTROPY is `MW2_ANISOTROPY`, SHADOWS is `MW2_SHADOW_SCALE`, FPS LIMIT is `MW2_FPS_LIMIT`, FOV is `MW2_FOV`, CUSTOM MAPS is `MW2_CUSTOM_MAPS`) and keeps the other lines. When the
+`MW2_NO_MSAA`, ANISOTROPY is `MW2_ANISOTROPY`, SHADOWS is `MW2_SHADOW_SCALE`, FPS LIMIT is `MW2_FPS_LIMIT`, FOV is `MW2_FOV`, VOICE CHAT is `MW2_VOICE`, MICROPHONE is `MW2_VOICE_DEVICE`, CUSTOM MAPS is `MW2_CUSTOM_MAPS`) and keeps the other lines. When the
 file has no `MW2_FPS_LIMIT`, the launcher writes the screen's refresh rate as
 it opens (60 for a 60 Hz screen, which is the console's pacing). `MW2_LAUNCHER_SOUNDS=0`, written there
 by hand, keeps the launcher's own menus silent. `MW2_PC_GAME=<folder>` is the PC game's folder, whose
@@ -61,6 +61,9 @@ Read by every build; see [multiplayer.md](multiplayer.md).
 | `MW2_STEAM_APPID=<id>` | steam: the app id to run as (480, Spacewar) |
 | `MW2_STEAM_ROOT=<path>` | steam: the Steam install to use, when it is not found or several are running |
 | `MW2_TRACE_ONLINE=1` | every datagram through the service (diagnostic) |
+| `MW2_VOICE=off\|open\|push` | voice chat's microphone ([multiplayer.md](multiplayer.md#voice-chat)): `off` (default) opens none, `open` is the console's open microphone, `push` talks while T is held in the game's window. The launcher's VOICE CHAT entry sets it in the settings file |
+| `MW2_VOICE_DEVICE=<name>` | the recording device voice chat opens, by the name SDL gives it; the default one when unset or when no device has that name now. The launcher's MICROPHONE entry sets it in the settings file |
+| `MW2_VOICE_FILE=<file>` | diagnostics builds only: raw 16 kHz mono 16-bit little-endian samples, looped, stand in for the microphone when `MW2_VOICE` is `open` or `push` |
 
 ## Moving the player
 

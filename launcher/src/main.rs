@@ -32,6 +32,7 @@ mod draw;
 mod fastfile;
 mod input;
 mod maps;
+mod microphone;
 mod mods;
 mod play;
 mod playerdata_layout;

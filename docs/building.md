@@ -492,7 +492,7 @@ does the same from a terminal; with no disc it updates the install in place.
 
 The screen is a description (`ui::Frame`) that `src/window.rs` fills each frame from
 a list of entries, each with an action and the text the pane shows for it.
-PROFILES, GRAPHICS, NETWORK, MAPS, MODS and REPORT A BUG swap the list for their own (`profile_entries`,
+PROFILES, GRAPHICS & AUDIO, NETWORK, MAPS, MODS and REPORT A BUG swap the list for their own (`profile_entries`,
 `graphics_entries`, `network_entries`, `maps_entries`, `mods_entries`, `report_entries`). MAPS holds CUSTOM MAPS
 (`MW2_CUSTOM_MAPS`), which turns off at once and on only from a screen that says first what a fastfile
 nobody signed can do (`maps_warning`); PC GAME, the PC game's folder a conversion takes shared pictures and
@@ -534,9 +534,12 @@ screen the window is on, SDL's desktop mode in pixels: the shape nearest the scr
 largest row that fits on the screen and is no taller than 1080 lines, 1200 at 16:10, so that a
 large screen on a slow graphics card is not given more than it draws in time (3440x1440 gets
 2560x1080, a Steam Deck 1280x800). FULLSCREEN, ASPECT RATIO and RESOLUTION change there as on
-GRAPHICS. The second step chooses the NETWORK, with the NETWORK screen's cards; each step opens
-on its NEXT or DONE, so that two presses take what was picked and stay offline. SKIP SETUP writes
-the console's picture, in a window, and NONE, so that the setup is not offered again; a screen
+GRAPHICS & AUDIO. The second step chooses the NETWORK, with the NETWORK screen's cards, and VOICE
+CHAT (`MW2_VOICE`: OFF, OPEN MIC, PUSH TO TALK), with cards of its own while it is the entry
+chosen; it is always shown, whatever the network, since the network can change later. Each step
+opens on its NEXT or DONE, so that two presses take what was picked, stay offline and leave the
+microphone off. SKIP SETUP writes the console's picture, in a window, and NONE, and removes
+`MW2_VOICE`, so that the setup is not offered again; a screen
 not wider than tall, smaller than every row of its shape, or one that cannot be read, goes to
 the network at once, with no BACK. In a diagnostics build
 `MW2_QUICK_SETUP=1` opens it at the start, and `MW2_SETUP_SCREEN=<w>x<h>` stands in for the

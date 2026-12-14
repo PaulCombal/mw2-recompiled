@@ -46,7 +46,7 @@
 <a id="install" href="#install"><img src="docs/images/readme/h-install.svg" alt="Install" height="56"></a>
 
 1. **Download** it for your system from the [releases](../../releases/latest), and extract it anywhere.
-2. **Install**: start `mw2-launcher`, choose INSTALL GAME and pick your ISO. The game is copied into `game/` and updated to title update 6, then a quick setup picks fullscreen and a resolution for your screen, and asks how to play online.
+2. **Install**: start `mw2-launcher`, choose INSTALL GAME and pick your ISO. The game is copied into `game/` and updated to title update 6, then a quick setup picks fullscreen and a resolution for your screen, and asks how to play online and about voice chat.
 3. **Play**: PLAY CAMPAIGN or PLAY MULTIPLAYER. (`mw2-sp` and `mw2-mp` start the game directly.)
 
 <a id="launcher" href="#launcher"><img src="docs/images/readme/h-launcher.svg" alt="The launcher" height="56"></a>
@@ -54,7 +54,7 @@
 | Screen | |
 |---|---|
 | **PROFILES** | rename yourself or switch profile; set the multiplayer rank and prestige; unlock everything; open the campaign's and Special Ops' missions |
-| **GRAPHICS** | fullscreen, aspect ratio, resolution, stretching, antialiasing, texture filtering, shadows, frame rate limit and field of view (below) |
+| **GRAPHICS & AUDIO** | fullscreen, aspect ratio, resolution, stretching, antialiasing, texture filtering, shadows, frame rate limit and field of view (below); voice chat and the microphone, with a level meter |
 | **NETWORK** | how the multiplayer reaches other players: NONE (this PC only), LAN, SERVER or STEAM ([below](#online)) |
 | **MAPS** *(beta)* | adds a map made for the PC game ([below](#mods)) |
 | **MODS** | installs a curated mod (BROWSE), adds one from its zip file or web address, and turns mods on or off ([below](#mods)) |
@@ -90,6 +90,8 @@ Everyone runs `mw2-mp` from the same release, with the same NETWORK chosen in th
 **Server.** Everyone on the same server sees each other's games in SYSTEM LINK, can join each other's private matches, and finds games together with FIND GAME, from anywhere. Whoever hosts a match plays in it. Enter the server's address and password under NETWORK; nobody but the server's owner needs to open a port. To run one, see [docs/relay.md](docs/relay.md).
 
 **LAN.** For a system link game, one player hosts it from SYSTEM LINK, and the others find it listed there and join: nobody invites anyone. For a private match, the host goes to PLAY ONLINE → PRIVATE MATCH and chooses *Invite friends* in the lobby (or presses `F6`), which invites everyone on the network. The invitation shows at the bottom of their screen; they join from the guide (the Guide button, or `Home` on the keyboard).
+
+**Voice chat.** Off unless you turn it on, under GRAPHICS & AUDIO: OPEN MIC sends your voice when you speak, PUSH TO TALK while you hold `T`. It works on Steam, a server or LAN; the others' voices come out of the game's sound.
 
 Everyone must have the same release: the launcher updates it. Another release's games don't show in SYSTEM LINK, and joining one says *Server is a different version*.
 

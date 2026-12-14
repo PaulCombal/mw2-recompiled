@@ -12,7 +12,8 @@
 // and the host, before its handler reads the byte, makes it 0 unless the message ends
 // with its own -- a copy of an older release sends none -- so that the title refuses
 // the partner as it refuses one of another protocol. The title reads the fields it
-// knows and never the bytes after them.
+// knows and not the bytes after them, but where the host reads a bundle of messages:
+// there the host steps over the tail itself (step_over_tail).
 //
 // The message is the title's msg_t: its data at 8, its size at 16, what it holds at 20,
 // what was read at 28. The connect builds it on its stack and sends it with
@@ -76,21 +77,48 @@ fn append_tail(memory: Memory, msg: u32) {
 
 // (local client, the address in r4 and r5, msg)
 guest_hook!(T_CoopConnectPacket, |ctx, memory| {
-    check_partner(memory, ctx.r6.as_u32());
+    let msg = ctx.r6.as_u32();
+    let tail_at = check_partner(memory, msg);
     T_CoopConnectPacket.original(ctx, memory);
+    if let Some(tail_at) = tail_at {
+        step_over_tail(memory, msg, tail_at);
+    }
 });
 
-fn check_partner(memory: Memory, msg: u32) {
+// A resent "coopConnect" comes in a bundle of the joining copy's reliable messages,
+// "R" and then a sequence byte and a command per message, which the host's
+// connectionless handler (sub_8233C330) reads one after the other from where the
+// last command's handler stopped reading. The tail is not the title's: left there, it
+// is read as a message of its own ("Invalid OOB command W2R..."), the command after it
+// is read as part of it and lost, and the host acknowledges a sequence byte made of
+// the tail's bytes. Once the title's handler has read its fields, the reading goes on
+// after the tail.
+fn step_over_tail(memory: Memory, msg: u32, tail_at: u32) {
+    let data = memory.u32_at(msg + MSG_DATA);
+    let held = memory.u32_at(msg + MSG_CURSIZE);
+    if data == 0 || memory.u32_at(msg + MSG_READCOUNT) != tail_at - data || tail_at - data + TAIL > held {
+        return;
+    }
+    let mut tag = [0u8; 4];
+    memory.load_bytes(tail_at, &mut tag);
+    if &tag == TAG {
+        memory.store_u32(msg + MSG_READCOUNT, tail_at - data + TAIL);
+    }
+}
+
+// Where the joining copy's tail is, if it sent one.
+fn check_partner(memory: Memory, msg: u32) -> Option<u32> {
     let data = memory.u32_at(msg + MSG_DATA);
     let held = memory.u32_at(msg + MSG_CURSIZE);
     let read = memory.u32_at(msg + MSG_READCOUNT);
     // A message the title refuses or cannot read anyway is left to it.
     if data == 0 || read >= held || memory.u8_at(data + read) != PROTOCOL {
-        return;
+        return None;
     }
-    let same = theirs(memory, data + read, data + held) == Some(tail());
-    // Said when it changes: a player in the lobby sends its "coopConnect" again with
-    // everything else, every few hundred milliseconds.
+    let found = theirs(memory, data + read, data + held);
+    let same = found.map(|(_, tail)| tail) == Some(tail());
+    // Said when it changes: the joining copy sends its "coopConnect" again with what
+    // else it sends until the host acknowledges it.
     static SAID: AtomicU8 = AtomicU8::new(0);
     let verdict = if same { 1 } else { 2 };
     if SAID.swap(verdict, Relaxed) != verdict {
@@ -103,12 +131,14 @@ fn check_partner(memory: Memory, msg: u32) {
     if !same {
         memory.store_u8(data + read, 0);
     }
+    found.map(|(at, _)| at)
 }
 
 // The tail where the joining copy put it: right after the fields the title reads -- the
 // protocol byte, the XUID, the name and its NUL -- and not at the packet's end, which
 // the title's resends fill with the other messages they carry ("coopAcceptAck").
-fn theirs(memory: Memory, from: u32, end: u32) -> Option<[u8; TAIL as usize]> {
+// (where it is, what it holds)
+fn theirs(memory: Memory, from: u32, end: u32) -> Option<(u32, [u8; TAIL as usize])> {
     const NAME: u32 = 1 + 8; // after the protocol byte and the XUID
     const LONGEST_NAME: u32 = 32;
     let mut at = from + NAME;
@@ -122,5 +152,5 @@ fn theirs(memory: Memory, from: u32, end: u32) -> Option<[u8; TAIL as usize]> {
     }
     let mut found = [0u8; TAIL as usize];
     memory.load_bytes(tail_at, &mut found);
-    Some(found)
+    Some((tail_at, found))
 }
