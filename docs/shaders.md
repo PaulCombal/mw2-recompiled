@@ -365,7 +365,11 @@ move.
 
 Memory export has nowhere to land: set 2 is the frame arena, holding copies of
 the vertex data each draw reads, not guest memory. The geometry such a program
-draws is still drawn. The one memory export MW2 depends on, the image pool's
+draws is still drawn. A draw whose vertex shader is in the multipass export mode
+(`SQ_PROGRAM_CNTL`'s `VS_EXPORT_MODE` 7) only writes memory: the hardware ignores
+its outputs and kills every primitive, so the renderer skips it ("memory export
+only" among the skipped draws). Drawn, its position, which it never writes, is
+undefined, and Intel's Gen9 clipper hangs on it now and then. The one memory export MW2 depends on, the image pool's
 block copy, is performed on the CPU at that draw (see
 [textures.md](textures.md#the-image-pools-block-copy)).
 

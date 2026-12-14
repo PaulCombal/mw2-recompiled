@@ -476,7 +476,7 @@ mod path {
     use crate::runtime::clock;
     use crate::runtime::gpu::registers::{
         ColorInfo, DepthControl, DepthInfo, EdramMode, PA_CL_VTE_CNTL, RB_COLOR_INFO, RB_DEPTH_INFO, RB_MODECONTROL,
-        RB_SURFACE_INFO, RegisterFile, SurfaceInfo, ViewportControl,
+        RB_SURFACE_INFO, RegisterFile, SQ_PROGRAM_CNTL, SurfaceInfo, ViewportControl,
     };
     use crate::runtime::gpu::shader::bindings::{
         RECORD_NDC, RECORD_OFFSETS, RECORD_PIXEL, RECORD_SCALED, RECORD_WORDS,
@@ -869,6 +869,15 @@ mod path {
             let topology = super::super::renderer_pipelines::topology_for(call.primitive);
             if topology == TOPOLOGY_NONE {
                 core.skip(c"primitive type");
+                return;
+            }
+            // A vertex shader in the multipass export mode (SQ_PROGRAM_CNTL's VS_EXPORT_MODE
+            // 7) only writes memory: the hardware ignores its outputs and kills every
+            // primitive, as Xenia's IsRasterizationPotentiallyDone has it. Memory exports
+            // are dropped here, and such a program writes no position, so drawing it would
+            // rasterise an undefined one, which hangs the clipper of Intel's Gen9 GPUs.
+            if (r.get(SQ_PROGRAM_CNTL) >> 24) & 7 == 7 {
+                core.skip(c"memory export only");
                 return;
             }
             let vertex = pipelines.shader_for(vk, false, call.vertex_hash, call.vertex_code);
