@@ -9,6 +9,7 @@
 use crate::boundary::{path_of, utf8};
 use crate::catalogue;
 use crate::draw::{DrawList, Texture, point};
+use crate::dlc;
 use crate::driver;
 use crate::input::{Input, Key};
 use crate::maps::{self, Map};
@@ -105,6 +106,13 @@ pub enum Action {
     RemoveMap,
     RemoveMapYes,
     RemoveMapNo,
+    // The map packs screen: each pack, added from its file or removed after a question.
+    MapPacks,
+    MapPack1,
+    MapPack2,
+    AddMapPack,
+    RemoveMapPackYes,
+    RemoveMapPackNo,
     // The mods screen: one added from a zip file or a URL, past a warning the first time a
     // run adds one; one shown at a time, turned on or off, removed after a question; and
     // the curated ones, browsed one at a time and installed.
@@ -170,6 +178,7 @@ enum JobKind {
     InstallUpdate,
     Compile,
     AddMap,
+    AddMapPack,
     AddMod,
     BrowseMods,
 }
@@ -285,6 +294,24 @@ fn add_map_job(files: Vec<PathBuf>, cancellable: bool) -> Job {
             _ => Outcome::Failed,
         };
         Ended::of(result, said)
+    })
+}
+
+// Where ADD DLC is on its screen, after the two packs (map_packs_entries).
+const ADD_MAP_PACK: i32 = 2;
+
+/// The map pack in `file`, a package or a zip holding one, installed.
+fn add_map_pack_job(file: PathBuf) -> Job {
+    Job::start(JobKind::AddMapPack, Action::None, move |progress, _| {
+        let added = dlc::add(&file, progress);
+        let result = if added.ok {
+            Outcome::Done
+        } else if progress.cancelled() {
+            Outcome::Cancelled
+        } else {
+            Outcome::Failed
+        };
+        Ended::of(result, added.said)
     })
 }
 
@@ -747,6 +774,8 @@ struct App {
     map_list: Vec<Map>, // read when the screen opens and after each change
     map_index: usize,   // the one shown
     map_removing: bool, // REMOVE asks first
+    map_packs_screen: bool,
+    pack_removing: Option<usize>, // REMOVE asks first, for this one of dlc::MAP_PACKS
     mods_screen: bool,
     mods_warning: Option<ModsNext>, // what an add goes on to past the warning
     mods_trusted: bool,             // the warning was passed: not shown again this run
@@ -818,6 +847,8 @@ impl App {
             map_list: Vec::new(),
             map_index: 0,
             map_removing: false,
+            map_packs_screen: false,
+            pack_removing: None,
             mods_screen: false,
             mods_warning: None,
             mods_trusted: false,
@@ -859,6 +890,30 @@ impl App {
         self.message_is_error = true;
         self.message_focus = self.focus;
         true
+    }
+
+    fn map_packs_busy(&mut self) -> bool {
+        if !play::game_running() {
+            return false;
+        }
+        self.message = b"The game is running. Close it to add or remove DLC.".to_vec();
+        self.message_is_error = true;
+        self.message_focus = self.focus;
+        true
+    }
+
+    // A map pack's file, from the dialog or dropped on the window, added. Its message is
+    // shown on ADD DLC, where the focus goes: a file dropped on another screen
+    // brought the focus from there.
+    fn add_map_pack(&mut self, file: PathBuf) {
+        if self.job.is_some() || self.map_packs_busy() {
+            return;
+        }
+        self.message.clear();
+        self.focus = ADD_MAP_PACK;
+        self.focus_placed = true;
+        self.message_focus = ADD_MAP_PACK;
+        self.job = Some(add_map_pack_job(file));
     }
 
     fn read_mods(&mut self) {
@@ -1123,6 +1178,7 @@ impl App {
             | Action::Graphics
             | Action::Network
             | Action::Maps
+            | Action::MapPacks
             | Action::Mods
             | Action::Back => {
                 let leaving_profile = self.profile_screen;
@@ -1142,6 +1198,8 @@ impl App {
                 if self.maps_screen {
                     self.read_maps();
                 }
+                self.map_packs_screen = action == Action::MapPacks;
+                self.pack_removing = None;
                 self.mods_screen = action == Action::Mods;
                 self.mods_warning = None;
                 self.mod_removing = false;
@@ -1274,6 +1332,36 @@ impl App {
                     let map = self.map_list[self.map_index].clone();
                     self.message_is_error = !maps::remove(&map, &mut self.message);
                     self.read_maps();
+                    self.message_focus = -1;
+                }
+            }
+            Action::MapPack1 | Action::MapPack2 | Action::AddMapPack => {
+                if self.map_packs_busy() {
+                    return;
+                }
+                self.message.clear();
+                let index = usize::from(action == Action::MapPack2);
+                if action != Action::AddMapPack && dlc::installed(index).is_some() {
+                    self.pack_removing = Some(index);
+                    self.focus_placed = false;
+                } else {
+                    self.ask(Action::AddMapPack, c"DLC", c"zip", false);
+                }
+            }
+            Action::RemoveMapPackYes | Action::RemoveMapPackNo => {
+                let removing = self.pack_removing.take();
+                self.focus_placed = false;
+                if action == Action::RemoveMapPackYes
+                    && let Some(index) = removing
+                    && !self.map_packs_busy()
+                {
+                    dlc::remove(index);
+                    self.message_is_error = dlc::installed(index).is_some();
+                    self.message = if self.message_is_error {
+                        b"Its files could not all be deleted: the dlc folder beside the launcher has what is left.".to_vec()
+                    } else {
+                        cat!("The ", dlc::MAP_PACKS[index].name, " is removed. Adding its file again brings it back.")
+                    };
                     self.message_focus = -1;
                 }
             }
@@ -2312,6 +2400,63 @@ impl App {
     }
 
     // The maps screen.
+    fn map_packs_entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
+        if let Some(index) = self.pack_removing {
+            let pack = &dlc::MAP_PACKS[index];
+            let text = "Its files in the dlc folder beside the launcher are deleted, and its maps leave the game. \
+                        The file you added it from stays where it is, and adding it again brings them back.";
+            let heading = cat!("REMOVE THE ", upper(pack.name.as_bytes()), "?");
+            let mut keep = Entry::new(Action::RemoveMapPackNo, "KEEP IT", "", text);
+            let mut remove = Entry::new(Action::RemoveMapPackYes, "REMOVE", "", text);
+            for entry in [&mut keep, &mut remove] {
+                entry.heading = heading.clone();
+            }
+            remove.shown.rule_above = true;
+            entries.push(keep);
+            entries.push(remove);
+            return entries;
+        }
+        for (index, action) in [(0, Action::MapPack1), (1, Action::MapPack2)] {
+            let pack = &dlc::MAP_PACKS[index];
+            let installed = dlc::installed(index).is_some();
+            let mut entry = Entry::new(
+                action,
+                upper(pack.name.as_bytes()),
+                "",
+                cat!(
+                    pack.maps,
+                    ".\n\n",
+                    if installed {
+                        "Installed: its maps are in the multiplayer's private matches and system link. Choose to remove it: \
+                         a question comes first."
+                    } else {
+                        "Not installed. Choose to add it from its file: the Xbox 360 package Modern Warfare 2's \
+                         Marketplace downloaded, or a zip file holding it. Dropping the file on this window adds it too."
+                    }
+                ),
+            );
+            entry.shown.tag = if installed { b"INSTALLED".to_vec() } else { b"NOT INSTALLED".to_vec() };
+            entries.push(entry);
+        }
+        let mut add = Entry::new(
+            Action::AddMapPack,
+            "ADD DLC",
+            "ADD DLC",
+            "Choose a DLC's file: the Xbox 360 package Modern Warfare 2's Marketplace downloaded, a file with a \
+             long name of letters and digits, or a zip file holding it. The launcher takes its files out into the dlc \
+             folder beside it, and the file you chose stays where it is. Dropping the file on this window adds it too.\n\n\
+             The game finds its DLC as it starts: what is added while it runs is in it from the next start. Find Game \
+             finds only players with the same DLC installed.",
+        );
+        add.shown.rule_above = true;
+        entries.push(add);
+        let mut back = Entry::new(Action::Back, "BACK", "", "");
+        back.shown.rule_above = true;
+        entries.push(back);
+        entries
+    }
+
     fn maps_entries(&self) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::with_capacity(MOST_ENTRIES);
         let back = |entries: &mut Vec<Entry>| {
@@ -2731,6 +2876,10 @@ impl App {
             self.add_mod(ModsNext::Source(ModSource::File(path_of(path))));
             return;
         }
+        if for_action == Action::AddMapPack {
+            self.add_map_pack(path_of(path));
+            return;
+        }
         if for_action == Action::PcGame {
             self.message_focus = self.focus;
             let mut said = std::mem::take(&mut self.message);
@@ -2767,6 +2916,7 @@ impl App {
                             Action::AddMap =>
                                 " Copy the map's three files into the game folder beside the launcher instead.",
                             Action::AddModFile => " Drop the mod's zip file on this window instead.",
+                            Action::AddMapPack => " Drop the DLC's file on this window instead.",
                             Action::PcGame =>
                                 " Write MW2_PC_GAME=<the PC game's folder> in the .env file beside the launcher instead.",
                             _ =>
@@ -2863,6 +3013,14 @@ impl App {
             self.message_is_error = ended.result != Outcome::Done;
             self.read_maps();
             // Back on ADD MAP, which the message is shown on.
+            self.focus = self.message_focus.max(0);
+            self.focus_placed = true;
+        }
+
+        if self.job.as_ref().is_some_and(|job| job.finished() && job.kind == JobKind::AddMapPack) {
+            let ended = self.job.take().unwrap().join();
+            self.message = ended.error;
+            self.message_is_error = ended.result == Outcome::Failed;
             self.focus = self.message_focus.max(0);
             self.focus_placed = true;
         }
@@ -3050,6 +3208,7 @@ impl App {
                 Some(JobKind::Install) => "INSTALLING",
                 Some(JobKind::Compile) => "SHADERS",
                 Some(JobKind::AddMap) => "ADDING A MAP",
+                Some(JobKind::AddMapPack) => "ADDING DLC",
                 Some(JobKind::AddMod) => "ADDING A MOD",
                 Some(JobKind::BrowseMods) => "BROWSE",
                 _ => "UPDATES",
@@ -3074,6 +3233,9 @@ impl App {
         }
         if self.maps_screen {
             return self.maps_entries();
+        }
+        if self.map_packs_screen {
+            return self.map_packs_entries();
         }
         if self.mods_screen {
             return self.mods_entries();
@@ -3145,8 +3307,8 @@ impl App {
                     format!(
                         "The game folder has files in another language than the game's, which it stops on when \
                          it loads them: {named}.\n\nChoose the image of your disc (.iso), or drop it on this \
-                         window: its files replace them. A file your disc does not have, such as a custom map, \
-                         stays; remove it from the game folder."
+                         window: its files replace them. A file your disc does not have stays; remove it from \
+                         the game folder."
                     )
                     .into_bytes(),
                 );
@@ -3161,7 +3323,9 @@ impl App {
                     "Choose the image of your Xbox 360 disc (.iso), or drop it on this window.\n\n\
                      Its files, about 7 GB, are copied into the game folder beside the launcher",
                     if setup::USES_UPDATE { ", and title update 6 is downloaded (2 MB) and applied." } else { "." },
-                    "\n\nThe disc is the USA/Europe or the Spanish one, version 1.0.557."
+                    "\n\nThe disc is the ",
+                    setup::DISC_NAMES,
+                    " one, version 1.0.557."
                 ),
             )
         };
@@ -3200,6 +3364,23 @@ impl App {
             true,
             "PROFILES",
             b"Set the multiplayer rank and prestige, unlock everything, and open the campaign's and Special Ops' missions.".to_vec(),
+        );
+        add(
+            &mut entries,
+            Action::MapPacks,
+            "DOWNLOADABLE CONTENT",
+            true,
+            "DOWNLOADABLE CONTENT",
+            cat!(
+                "The multiplayer's DLC, its two map packs, the Stimulus Package and the Resurgence Package, from their \
+                 Xbox 360 downloads: add each from its file or a zip holding it. Now ",
+                match (dlc::installed(0).is_some(), dlc::installed(1).is_some()) {
+                    (true, true) => "both are installed.",
+                    (true, false) => "the Stimulus Package is installed.",
+                    (false, true) => "the Resurgence Package is installed.",
+                    (false, false) => "none is installed.",
+                }
+            ),
         );
         let at = add(
             &mut entries,
@@ -3394,8 +3575,14 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                     && app.setup_step == 0
                 {
                     let path = CStr::from_ptr(event.drop.data).to_bytes().to_vec();
+                    // A map pack's file, on any screen: added, on the map packs screen.
+                    if app.playable() && app.job.is_none() && dlc::looks_like_pack(&path_of(&path)) {
+                        if !app.map_packs_screen {
+                            app.act(Action::MapPacks);
+                        }
+                        app.add_map_pack(path_of(&path));
                     // On the mods screen, a mod's archive to add.
-                    if app.mods_screen {
+                    } else if app.mods_screen {
                         if app.job.is_none() && !app.mods_busy() {
                             let source = ModsNext::Source(ModSource::File(path_of(&path)));
                             if app.mods_trusted {
@@ -3471,6 +3658,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 || app.graphics_screen
                 || app.network_screen
                 || app.maps_screen
+                || app.map_packs_screen
                 || app.mods_screen
                 || (app.report_screen && !app.recording))
                 && input.pressed(&BACK, false)
@@ -3581,7 +3769,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             let shown_here = app.message_focus < 0 || app.focus == app.message_focus;
             let shows_message = if app.report_screen {
                 !app.message.is_empty() && !app.recording && shown_here
-            } else if app.profile_screen || app.maps_screen || app.mods_screen {
+            } else if app.profile_screen || app.maps_screen || app.map_packs_screen || app.mods_screen {
                 !app.message.is_empty() && shown_here
             } else {
                 !app.message.is_empty()
@@ -3647,6 +3835,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                         JobKind::AddMod => b"The mod is added to the mods folder beside the launcher. A download \
                                              being made is let finish before CANCEL stops it."
                             .to_vec(),
+                        JobKind::AddMapPack => b"Its files are taken out into the dlc folder beside the launcher.".to_vec(),
                         JobKind::AddMap => {
                             b"The map was made for the PC game: it is converted for the Xbox 360, with what it needs \
                                              from the game's own files. It takes a minute or so."
@@ -3680,6 +3869,7 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
                 || app.graphics_screen
                 || app.network_screen
                 || app.maps_screen
+                || app.map_packs_screen
                 || app.mods_screen
                 || (app.setup_step == 2 && app.setup_has_picture());
             frame.hint = if app.recording {

@@ -13,11 +13,12 @@
 #[cfg(not(mw2_version_tu0))]
 use crate::download::download;
 use mw2_install::xdvdfs::Disc;
-use mw2_install::{crypto, xex};
+use mw2_install::{arena, crypto, language, xex};
 #[cfg(not(mw2_version_tu0))]
 use mw2_install::{patch, stfs};
 #[cfg(not(mw2_version_tu0))]
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::fs;
@@ -26,6 +27,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const GAME_FOLDER: &str = "game";
 const TITLE_ID: u32 = 0x41560817;
+
+/// The discs an install takes, as a player reads them after "the" (DISCS).
+pub(crate) const DISC_NAMES: &str = "USA/Europe, French, Italian or Spanish";
 
 // The disc's two executables, and what the update makes of them, by the SHA-256 of
 // the image each decrypts to, which build.rs reads from mw2/. The game executables run
@@ -89,7 +93,7 @@ macro_rules! update_url {
 }
 
 #[cfg(not(mw2_version_tu0))]
-const DISCS: [KnownDisc; 2] = [
+const DISCS: [KnownDisc; 4] = [
     // The disc the build is made from: its update's files are in mw2/update, which
     // build.rs hashes.
     KnownDisc {
@@ -103,6 +107,32 @@ const DISCS: [KnownDisc; 2] = [
             ("patch_mp.ff", env!("MW2_UPDATE_SHA256_PATCH_MP")),
             ("dlc1_ui_mp.ff", env!("MW2_UPDATE_SHA256_DLC1_UI_MP")),
             ("dlc2_ui_mp.ff", env!("MW2_UPDATE_SHA256_DLC2_UI_MP")),
+        ],
+    },
+    KnownDisc {
+        media_id: 0x2BC527C6,
+        name: "French",
+        update_name: "TU_10LC20N_000001C000000.00000000001GB",
+        update_url: update_url!(
+            "Call%20of%20Duty%20-%20Modern%20Warfare%202%20%28France%29/TU6/TU_10LC20N_000001C000000.00000000001GB"
+        ),
+        added: [
+            ("patch_mp.ff", "d25b196758bd85f3d1a4d8bc1f37635c0458937cbeccfa08e4f7eeb1b573b7f5"),
+            ("dlc1_ui_mp.ff", "7e22438805f25c3c7e13c903c13a06d8898f264edddfa33841720b434a6bc1f1"),
+            ("dlc2_ui_mp.ff", "6f2c4f1dea7e791ba6f174d500a0b3c7977f4030c0c4652e947cdfcce65feab1"),
+        ],
+    },
+    KnownDisc {
+        media_id: 0x6F02EF28,
+        name: "Italian",
+        update_name: "TU_10LC20N_000001G000000.00000000001GC",
+        update_url: update_url!(
+            "Call%20of%20Duty%20-%20Modern%20Warfare%202%20%28Italy%29/TU6/TU_10LC20N_000001G000000.00000000001GC"
+        ),
+        added: [
+            ("patch_mp.ff", "7750b57353d332be35ebf699d570bb82a0509bf2b0254c1bfbc0c23e170bb69c"),
+            ("dlc1_ui_mp.ff", "2811d3ed3c68b661c23442a19e05782ccfe82d5e7a9d85eeaef8e722d3323f31"),
+            ("dlc2_ui_mp.ff", "d0362f4dccd272b0016b8ec63d69c810ace9b7ebb8c687a1ea542cbdb25e5bbb"),
         ],
     },
     KnownDisc {
@@ -302,7 +332,7 @@ fn wrong_disc(name: &str, file: &[u8]) -> String {
     }
     format!(
         "This is Modern Warfare 2, but not the version this build was made from (executable version {}, disc \
-         {:08X}). Use an image of the USA/Europe or the Spanish disc, version 1.0.557.",
+         {:08X}). Use an image of the {DISC_NAMES} disc, version 1.0.557.",
         info.version, info.media_id
     )
 }
@@ -323,13 +353,13 @@ fn head(path: &Path, length: usize) -> Vec<u8> {
 }
 
 // How much of a file's start is compared with the disc's before it is kept: a fastfile's
-// header, which holds its language (fastfile_language).
+// header, which holds its language (mw2_install::language).
 const COMPARED_HEAD: usize = 0x20;
 
 // Copies the disc's game files into game/. What is already there, whole and with the
 // disc's header, is kept: an install cut short resumes. The size alone does not do: a
 // fastfile of another language's disc can be its size to the byte, with only its
-// language in the header differing (35 of the Spanish and the USA/Europe discs' are), and
+// language in the header differing (35 of the Spanish disc's are the USA/Europe one's), and
 // the title refuses the two languages side by side.
 fn copy_game(disc: &mut Disc, from: &Path, shown: Shown<'_>) -> Result<(), Stop> {
     let folder = Path::new(GAME_FOLDER);
@@ -438,35 +468,46 @@ fn get_update(disc: &KnownDisc, given: &Path) -> Result<BTreeMap<String, Vec<u8>
     got.map_err(|why| Stop::NoUpdate(format!("Title update 6 could not be downloaded: {why}.")))
 }
 
-// A fastfile's languages: a bit for each (English 1, Spanish 0x10), big-endian at +0x15
-// of its header, signed ("IWff0100", the multiplayer's) or not ("IWffu100", the
-// campaign's and a custom map's). None for what is not one.
-fn fastfile_language(path: &Path) -> Option<u32> {
-    let bytes = head(path, 0x19);
-    (bytes.len() == 0x19 && (bytes.starts_with(b"IWff0100") || bytes.starts_with(b"IWffu100")))
-        .then(|| u32::from_be_bytes([bytes[0x15], bytes[0x16], bytes[0x17], bytes[0x18]]))
-}
-
 // The fastfile every multiplayer start loads, whose language the game's others must
 // share: the update's patch, or the disc's common fastfile in a build without the update.
 const LANGUAGE_OF: &str = if USES_UPDATE { "patch_mp.ff" } else { "common_mp.ff" };
+
+// The fastfiles of the custom maps in game/: those beside an .arena, as the launcher adds
+// them, whatever the map's name.
+fn custom_maps() -> BTreeSet<PathBuf> {
+    arena::installed(Path::new(GAME_FOLDER))
+        .iter()
+        .filter_map(|file| Some((file, file.file_stem()?)))
+        .flat_map(|(file, stem)| [".ff", "_load.ff", "_preview.ff"].map(|ending| arena::beside(file, stem, ending)))
+        .collect()
+}
+
+// Whether the title refuses a fastfile of game/ for its language: it shares none with the
+// game's, and is not a custom map -- one of `custom`, or a multiplayer map by its name; and
+// unsigned, as none of the disc's multiplayer files is -- that the game reads as made for
+// its disc (src/runtime/kernel/files.rs).
+fn is_refused(path: &Path, game: u32, custom: &BTreeSet<PathBuf>) -> bool {
+    let Some((signed, languages)) = language::of(path) else { return false };
+    let named = || path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase().starts_with("mp_");
+    let custom_map = !signed && (custom.contains(path) || named());
+    languages & game == 0 && !(custom_map && language::read_as(path, game, Path::new(GAME_FOLDER)).is_some())
+}
 
 // The fastfiles of game/ that the title refuses beside the one every multiplayer start
 // loads, by name, sorted: a later fastfile that shares no language with the first stops
 // the start, or the level, that loads it ("Language mismatch on download content"). An
 // install from one disc over another's left them, keeping the files whose sizes matched
 // (copy_game, before it compared headers); a fastfile the disc does not have, which no
-// install replaces -- a custom map made for another language -- is named too, for the
-// player to remove.
+// install replaces, is named too, for the player to remove.
 fn odd_fastfiles() -> Vec<String> {
     let folder = Path::new(GAME_FOLDER);
-    let Some(language) = fastfile_language(&folder.join(LANGUAGE_OF)) else { return Vec::new() };
+    let Some((_, game)) = language::of(&folder.join(LANGUAGE_OF)) else { return Vec::new() };
     let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let custom = custom_maps();
     let mut odd: Vec<String> = entries
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.to_ascii_lowercase().ends_with(".ff"))
-        .filter(|name| fastfile_language(&folder.join(name)).is_some_and(|mask| mask & language == 0))
+        .filter(|name| name.to_ascii_lowercase().ends_with(".ff") && is_refused(&folder.join(name), game, &custom))
         .collect();
     odd.sort();
     odd
@@ -580,7 +621,7 @@ fn run(disc_path: &Path, update: &Path, shown: Shown<'_>) -> Result<(), Stop> {
         let Some(known) = known else {
             return Err(Failed(format!(
                 "This disc ({:08X}) has the right game, but its title update 6 is not one this launcher knows. Use \
-                 an image of the USA/Europe or the Spanish disc.",
+                 an image of the {DISC_NAMES} disc.",
                 infos[0].map_or(0, |info| info.media_id)
             )));
         };

@@ -10,17 +10,28 @@
 // mounting it is just an entry in the file layer's device table. The title never looks
 // inside the container -- it only asks XAM to mount one and then reads and writes files
 // through the drive letter -- so a directory is enough for it to save, load and delete.
+//
+// Downloadable content is a package of the same kind, of type 2 (Marketplace), which the
+// multiplayer looks for when it starts (Content_FindContentPacks): it lists them
+// (XamContentCreateEnumerator, xam.rs), mounts each as "dlc<n>:", and knows a map pack by
+// the dlc<n>.id file in it. The launcher installs one by taking its files out into
+// `dlc/<its file name>/` beside the game folder, with `dlc/<its file name>.txt` beside that:
+// the package's display name on the first line, its licence mask in hexadecimal on the
+// second (launcher/src/dlc.rs). Such a package is opened as it is and never created,
+// emptied or deleted.
 
 use super::misc::ERROR_SUCCESS;
 use super::{complete_overlapped, files, stack_argument};
 use crate::guest::{Memory, Register, guest_hook, kernel_import};
 use crate::log::{c_string, log_kernel};
 use crate::title;
+use mw2_shaders::marker;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const ERROR_FILE_NOT_FOUND: u32 = 0x0002;
 const ERROR_PATH_NOT_FOUND: u32 = 0x0003;
+const ERROR_ACCESS_DENIED: u32 = 0x0005;
 const ERROR_INVALID_PARAMETER: u32 = 0x0057;
 const ERROR_ALREADY_EXISTS: u32 = 0x00B7;
 pub const ERROR_DEVICE_NOT_CONNECTED: u32 = 0x048F;
@@ -29,6 +40,59 @@ pub const ERROR_DEVICE_NOT_CONNECTED: u32 = 0x048F;
 /// which is the disc.
 pub fn save_root() -> PathBuf {
     PathBuf::from("saves")
+}
+
+/// Where the downloadable content the launcher installed is: beside the game folder, as
+/// the mods are (mw2_shaders::marker::dlc_folders).
+pub fn dlc_root() -> PathBuf {
+    files::game_root().parent().unwrap_or(Path::new("")).join("dlc")
+}
+
+/// XCONTENTTYPE_MARKETPLACE: downloadable content.
+pub const MARKETPLACE: u32 = 2;
+
+/// An installed downloadable package.
+pub struct Pack {
+    /// its file name, the folder's: at most 42 characters, as XCONTENT_DATA holds it
+    pub file: Vec<u8>,
+    /// its display name
+    pub name: String,
+    /// the licence mask XamContentCreateEx reports for it
+    pub licence: u32,
+}
+
+/// The packages installed, by file name: the folders under `dlc/` the compile pass reads
+/// too (mw2_shaders::marker::is_dlc_folder), each with its `.txt`.
+pub fn packs() -> Vec<Pack> {
+    let root = dlc_root();
+    let Ok(entries) = fs::read_dir(&root) else { return Vec::new() };
+    let mut packs: Vec<Pack> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| marker::is_dlc_folder(&root, name))
+        .filter_map(|name| {
+            let about = fs::read_to_string(root.join(format!("{name}.txt"))).ok()?;
+            let file = name.into_bytes();
+            let mut lines = about.lines();
+            let name = lines.next()?.trim().to_string();
+            let licence = u32::from_str_radix(lines.next()?.trim(), 16).ok()?;
+            Some(Pack { file, name, licence })
+        })
+        .collect();
+    packs.sort_by(|a, b| a.file.cmp(&b.file));
+    packs
+}
+
+/// XCONTENT_DATA for `pack` at `at`, 0x134 bytes: on the save device, a display name of
+/// 128 wide characters and the file name.
+pub fn store_pack(memory: Memory, at: u32, pack: &Pack) {
+    memory.zero(at, CONTENT_DATA_SIZE);
+    memory.store_u32(at + CONTENT_DEVICE_ID, SAVE_DEVICE_ID);
+    memory.store_u32(at + CONTENT_TYPE, MARKETPLACE);
+    for (i, unit) in (0u32..).zip(pack.name.encode_utf16().take(127)) {
+        memory.store_u16(at + CONTENT_DISPLAY_NAME + i * 2, unit);
+    }
+    memory.store_bytes(at + CONTENT_FILE_NAME, &pack.file);
 }
 
 /// The one storage device this runtime offers. The title takes the id from the device
@@ -40,7 +104,9 @@ pub const SAVE_DEVICE_ID: u32 = 1;
 // is, a display name for the dashboard and the name on disk.
 const CONTENT_DEVICE_ID: u32 = 0;
 const CONTENT_TYPE: u32 = 4;
+const CONTENT_DISPLAY_NAME: u32 = 8;
 const CONTENT_FILE_NAME: u32 = 264;
+pub const CONTENT_DATA_SIZE: u32 = 0x134;
 const CONTENT_FILE_MAX: usize = 42;
 
 // XCONTENTFLAG_*: the low nibble of the flags is a create disposition, the same idea as
@@ -147,6 +213,12 @@ kernel_import!(XamContentCreateEx, |ctx, memory| {
 
     let content_type = memory.u32_at(content_data + CONTENT_TYPE);
     let device = memory.u32_at(content_data + CONTENT_DEVICE_ID);
+    if content_type == MARKETPLACE {
+        let result = open_pack(memory, &drive, &file, disposition_out, license_out);
+        complete_overlapped(memory, overlapped, result);
+        ctx.r3.u64 = u64::from(result);
+        return;
+    }
     let package = package_of(&file);
     let existed = package.is_dir();
 
@@ -215,6 +287,32 @@ kernel_import!(XamContentCreateEx, |ctx, memory| {
     ctx.r3.u64 = u64::from(result);
 });
 
+// A downloadable package, mounted as it is: opened whatever the disposition asks, since
+// the title only opens one it was told of, with the licence its package carries.
+fn open_pack(memory: Memory, drive: &[u8], file: &[u8], disposition_out: u32, license_out: u32) -> u32 {
+    let drive_text = c_string(drive);
+    let Some(pack) = packs().into_iter().find(|pack| pack.file == file) else {
+        log_kernel!("content: no downloadable content %s (%s: asked to open it)", c_string(file).as_c_str(), drive_text.as_c_str());
+        return ERROR_PATH_NOT_FOUND;
+    };
+    let folder = dlc_root().join(Path::new(std::str::from_utf8(file).unwrap_or_default()));
+    files::mount(drive, folder.clone());
+    log_kernel!(
+        "content: mounted %s: on %s (%s, licence %08X)",
+        drive_text.as_c_str(),
+        path_text(&folder).as_c_str(),
+        c_string(pack.name.as_bytes()).as_c_str(),
+        pack.licence
+    );
+    if disposition_out != 0 {
+        memory.store_u32(disposition_out, 2);
+    }
+    if license_out != 0 {
+        memory.store_u32(license_out, pack.licence);
+    }
+    ERROR_SUCCESS
+}
+
 kernel_import!(XamContentClose, |ctx, memory| {
     let drive = guest_string(memory, ctx.r3.as_u32(), 32);
     if !drive.is_empty() {
@@ -224,11 +322,13 @@ kernel_import!(XamContentClose, |ctx, memory| {
     ctx.r3.u64 = u64::from(ERROR_SUCCESS);
 });
 
+// A downloadable package is the launcher's to remove.
 kernel_import!(XamContentDelete, |ctx, memory| {
     let content_data = ctx.r4.as_u32();
     let file = safe_name(&guest_string(memory, content_data.wrapping_add(CONTENT_FILE_NAME), CONTENT_FILE_MAX));
-    let mut result = ERROR_FILE_NOT_FOUND;
-    if !file.is_empty() {
+    let marketplace = content_data != 0 && memory.u32_at(content_data + CONTENT_TYPE) == MARKETPLACE;
+    let mut result = if marketplace { ERROR_ACCESS_DENIED } else { ERROR_FILE_NOT_FOUND };
+    if !file.is_empty() && !marketplace {
         let package = package_of(&file);
         if package.is_dir() {
             result = if fs::remove_dir_all(&package).is_ok() { ERROR_SUCCESS } else { ERROR_PATH_NOT_FOUND };

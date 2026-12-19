@@ -21,13 +21,22 @@
 // so MESSAGE has none; it copies the text into com_errorMessage, so the text lives just
 // below the guest's stack pointer for the call, as in network_version.rs. MP-only: the
 // campaign has no Find Game.
+//
+// On LAN, Steam's fallback included, Find Game's list is empty, LAN having no
+// matchmaking (docs/multiplayer.md#find-game): the popup opens as it is, and a notice
+// says why. On a server or Steam, with map packs installed, a notice says once a run
+// that a search finds only players with the same ones: every matchmaking query of the
+// title's matches the map-pack context exactly (docs/saves.md#downloadable-content).
 
 use crate::guest::{Register, guest_hook, preserving};
 use crate::log::log_info;
-use crate::runtime::{install, notice};
+use crate::runtime::{install, marketplace, notice, online};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::title::{T_Com_SetLocalizedErrorMessage, T_Menus_OpenByName, T_STR_ErrorPopmenuLobby};
 
 const FIND_GAME: &[u8] = b"popup_findgame";
+// Whether the map packs' notice was shown this run.
+static PACKS_TOLD: AtomicBool = AtomicBool::new(false);
 const MESSAGE: &[u8] = b"Please update to the latest version to access public matchmaking.\0";
 
 guest_hook!(T_Menus_OpenByName, |ctx, memory| {
@@ -47,6 +56,16 @@ guest_hook!(T_Menus_OpenByName, |ctx, memory| {
             T_Com_SetLocalizedErrorMessage.call(ctx, memory);
         });
         ctx.r4.u64 = u64::from(T_STR_ErrorPopmenuLobby);
+    } else if find_game && online::name().is_some_and(|name| name.to_bytes() == b"lan") {
+        log_info!("online: Find Game on LAN, which has no matchmaking");
+        notice::no_find_game(online::steam_chosen());
+    } else if find_game && online::name().is_some() && !PACKS_TOLD.load(Relaxed) {
+        let names = marketplace::installed_names();
+        if !names.is_empty() {
+            PACKS_TOLD.store(true, Relaxed);
+            log_info!("online: Find Game with map packs installed: %s", crate::log::c_string(names.as_str()).as_c_str());
+            notice::map_packs(names.as_bytes());
+        }
     }
     T_Menus_OpenByName.original(ctx, memory);
 });

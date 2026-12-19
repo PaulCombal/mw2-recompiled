@@ -26,7 +26,7 @@ use super::{QueueLock, entry, format_support, gpu_time, util};
 use crate::env;
 use crate::log::{log_info, log_warn};
 use crate::runtime::screen::Image;
-use crate::runtime::{bridge, clock, crash, frame_rate, friends, guide, notice, platform, render_size, signin};
+use crate::runtime::{bridge, clock, crash, frame_rate, friends, guide, marketplace, notice, platform, render_size, signin};
 use ash::vk;
 use ash::vk::Handle;
 use sdl3_sys::everything as sdl;
@@ -754,18 +754,20 @@ fn window_size(window: *mut sdl::SDL_Window) -> (i32, i32) {
 }
 
 // The system's screen open now, if any, its picture made for a window this tall into
-// its slot: the sign-in screen, the friends list or the guide.
+// its slot: the sign-in screen, the friends list, the guide or the downloadable content.
 // The notice's picture (notice.rs): laid at the bottom, as it is, without the backdrop.
-const NOTICE: usize = 3;
+const NOTICE: usize = 4;
 
-fn open_picture(window_height: u32, pictures: &mut [Image; 4]) -> Option<usize> {
-    let [signin_picture, friends_picture, guide_picture, notice_picture] = pictures;
+fn open_picture(window_height: u32, pictures: &mut [Image; 5]) -> Option<usize> {
+    let [signin_picture, friends_picture, guide_picture, marketplace_picture, notice_picture] = pictures;
     if signin::picture(window_height, signin_picture) {
         Some(0)
     } else if friends::picture(window_height, friends_picture) {
         Some(1)
     } else if guide::picture(window_height, guide_picture) {
         Some(2)
+    } else if marketplace::picture(window_height, marketplace_picture) {
+        Some(3)
     } else if notice::picture(window_height, notice_picture) {
         Some(NOTICE)
     } else {
@@ -787,7 +789,7 @@ const ACQUIRE_WAIT: vk::PipelineStageFlags = vk::PipelineStageFlags::TRANSFER;
 // The system's screens (screen.rs), laid over the frame while one is open: their
 // pictures, the image the one shown is copied to and the buffer it goes by.
 struct Overlay {
-    pictures: [Image; 4], // signin, friends, guide, notice
+    pictures: [Image; 5], // signin, friends, guide, marketplace, notice
     shown: Option<usize>, // the picture the image holds
     outline: f32,         // and its outline's width
     image: vk::Image,

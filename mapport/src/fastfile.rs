@@ -127,14 +127,22 @@ pub fn read_fastfile(path: &Path) -> Result<Fastfile> {
     Ok(ff)
 }
 
-/// An unsigned 360 file of `zone` (deflated at zlib's level 6) with the pak table given.
-pub fn xbox_fastfile(zone: &[u8], table: &[PakEntry]) -> Vec<u8> {
-    // A stock file's header: magic, version 0x10D, flags, build time; then the pak table
+/// The language of the disc a stock 360 file is from, which a file made with it is marked
+/// with: its streamed pictures are where that disc has them (mw2_install::language).
+/// English for what does not say.
+pub fn disc_language(stock: &Path) -> u32 {
+    mw2_install::language::of(stock).map(|(_, languages)| languages).filter(|l| l.count_ones() == 1).unwrap_or(1)
+}
+
+/// An unsigned 360 file of `zone` (deflated at zlib's level 6) with the pak table given,
+/// in the language of the disc whose picture packs the table is of.
+pub fn xbox_fastfile(zone: &[u8], table: &[PakEntry], language: u32) -> Vec<u8> {
+    // A stock file's header: magic, version 0x10D, flags, build time, language; then the pak table
     // and the file's size twice, the second counting the pictures read from
     // imagefile1.pak while it loads.
-    const HEAD: [u8; 25] = [
+    const HEAD: [u8; 21] = [
         0x49, 0x57, 0x66, 0x66, 0x75, 0x31, 0x30, 0x30, 0x00, 0x00, 0x01, 0x0d, 0x01, 0x01, 0xca, 0x3e, 0xc0, 0x38, 0xc2,
-        0xe4, 0xa0, 0x00, 0x00, 0x00, 0x01,
+        0xe4, 0xa0,
     ];
     let stream = deflate::zlib(zone, 6);
     let mut out = HEAD.to_vec();
@@ -143,6 +151,7 @@ pub fn xbox_fastfile(zone: &[u8], table: &[PakEntry]) -> Vec<u8> {
         store(&mut b, 4, u64::from(v), true);
         out.extend_from_slice(&b);
     };
+    put(&mut out, language);
     put(&mut out, table.len() as u32);
     let mut extra = 0u32;
     for e in table {

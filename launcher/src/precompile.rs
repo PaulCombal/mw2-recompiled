@@ -347,7 +347,8 @@ fn executable_shaders(path: &Path, multiplayer: bool) -> zone::Result<(Vec<zone:
 }
 
 fn fastfile_shaders(path: &Path, tables: &BindTables) -> zone::Result<Vec<zone::shaders::Shader>> {
-    Ok(zone::shaders::shaders(&zone::fastfile::read(path)?, tables)?.0)
+    let file = zone::fastfile::read(path)?;
+    Ok(zone::shaders::shaders(&file.zone, file.languages, tables)?.0)
 }
 
 // `work` on `count` threads of the launcher's (spawn::thread_builder), until each

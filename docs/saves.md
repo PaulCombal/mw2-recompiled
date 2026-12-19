@@ -32,9 +32,10 @@ layer's device table. The save is `saves/savegame.svg/savegame.svg`.
 |---|---|
 | `XamContentGetDeviceState` | device 1 (`SAVE_DEVICE_ID`, `kernel/content.rs`) is connected; any other is not |
 | `XamContentGetDeviceData` | one hard disk, 16 GB with 8 GB free: the title compares the free space with what it is about to write and refuses to save if it does not fit |
-| `XamContentCreateEx` | honours the disposition (create new, create always, open existing, open always, truncate), reports whether the package was new or existing, and mounts it |
+| `XamContentCreateEx` | honours the disposition (create new, create always, open existing, open always, truncate), reports whether the package was new or existing, and mounts it; a downloadable package (type 2) is only ever opened, with the licence it carries |
 | `XamContentClose` | unmounts |
-| `XamContentDelete` | removes the directory |
+| `XamContentDelete` | removes the directory; refuses a downloadable package |
+| `XamContentCreateEnumerator`, `XamEnumerate` (`kernel/xam.rs`) | type 2 lists the downloadable packages installed; every other type lists nothing |
 
 **Create-always and truncate empty the package first.** That is what the
 disposition means, and the title relies on it: it then creates its file with
@@ -43,6 +44,42 @@ would fail.
 
 Package names are sanitised to letters, digits, `_`, `-` and `.`, since they
 become host paths.
+
+## Downloadable content
+
+The multiplayer's map packs, the Stimulus Package (`dlc1.id`: Bailout, Crash,
+Overgrown, Salvage, Storm) and the Resurgence Package (`dlc2.id`: Carnival,
+Fuel, Strike, Trailer Park, Vacant), are Marketplace packages (content type 2)
+of the title's. The multiplayer finds them itself as it starts
+(`Content_FindContentPacks`, `sub_8230B4A0`): it lists them, mounts each as
+`dlc<n>:` with `XContentCreate`, knows a map pack by the `dlc<n>.id` file in it,
+and from then on loads that pack's zones, `imagefile<n>.pak` and `packfile<n>.pak`
+through the drive when the game folder has no file of the name. Its map-pack flags
+(`Setting map packs to <n>`: 2 for the game's own maps, and 4 and 8 for the packs) then
+go into the lobby's searches and the party's messages (the context `mappacks`,
+`0x10000015`). A search matches them exactly, as on the console: every matchmaking query of
+the title's XLAST filters on it with `==` (THE_QUERY, JOIN_IN_PROGRESS_ONE_TRUESKILL_QUERY,
+TOURNAMENT_QUERY), and Live applied those filters ([multiplayer.md](multiplayer.md#find-game)),
+so Find Game finds only players with the same packs. On a server or Steam, the first
+Find Game of a run with packs installed says so in a notice (`src/hooks/newer_release.rs`). The relay's and Steam's playlists name none of the packs' maps.
+
+The launcher installs a pack (DOWNLOADABLE CONTENT, `launcher/src/dlc.rs`) by taking the
+package's files out into `dlc/<file name>/` beside `game/`, with
+`dlc/<file name>.txt` beside it: the package's display name on the first line, its
+licence mask in hexadecimal on the second (the bits of the licences its header
+carries, `00000001`). The file name is the package's own, which is its content id
+in hexadecimal and `41`, or the content id alone when the file it came in was
+renamed; the title only compares it. `content::packs()` lists the folders that have
+their `.txt` and a name `XCONTENT_DATA` can hold, `XamEnumerate` gives them as
+`XCONTENT_DATA` on the save device, and `XamContentCreateEx` mounts the folder. A
+pack's fastfiles are localised: their picture table has an entry for each of the
+eight languages the header's mask (`0x4DF`) names, and each sound alias as many sound
+files, which the compile pass reads ([building.md](building.md#the-zone-crate)).
+
+The multiplayer's "Downloadable content" (`xshowmarketplace`) asks for
+`XamShowMarketplaceUI`, which shows the map packs, installed or not, and where a
+missing one is added (`src/runtime/marketplace.rs`); without Xbox LIVE it asks for
+the sign-in instead, and the notice says a network is chosen in the launcher.
 
 ## Files inside a package (`src/runtime/kernel/files.rs`)
 

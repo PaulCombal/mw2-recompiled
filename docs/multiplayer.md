@@ -400,7 +400,9 @@ configuration sets, and could only ever replace data, never the program.
 
 PLAY ONLINE's Find Game works on the server service, where every player is on one
 relay ([relay.md](relay.md)), and on Steam. On `lan` a search finds nothing and
-there are no playlists to choose from.
+there are no playlists to choose from, so opening Find Game there shows a notice
+that says so, or, when Steam was chosen and could not be reached, that Find Game needs
+Steam and a restart (`src/hooks/newer_release.rs`).
 
 The title's matchmaking is Live's, not IWNet's: `iwnet_searching` is off, so
 LSP stays unused. It goes:

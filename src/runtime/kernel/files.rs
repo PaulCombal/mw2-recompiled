@@ -12,8 +12,9 @@ use super::objects::{self, Kind, Object};
 use super::{STATUS_INVALID_PARAMETER, STATUS_SUCCESS, queue_user_apc, stack_argument};
 use crate::env;
 use crate::guest::{Memory, Register, kernel_import};
-use crate::log::{c_string, log_info, log_kernel};
+use crate::log::{c_string, log_info, log_kernel, log_warn};
 use crate::runtime::platform;
+use mw2_install::language;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -41,6 +42,9 @@ struct File {
     path: PathBuf,
     is_directory: bool,
     writable: bool,
+    // What is read from language::READ_AS_AT on in place of the file's own bytes
+    // (read_as_the_game_s).
+    read_as: Option<Vec<u8>>,
     open: Mutex<Open>,
 }
 
@@ -420,6 +424,47 @@ pub fn report_missing_files() {
     }
 }
 
+// The language of the game's own files: the disc's fastfile every start loads first,
+// which is the one the title takes its language from.
+fn game_language() -> Option<u32> {
+    static LANGUAGE: LazyLock<Option<u32>> = LazyLock::new(|| {
+        let first = if cfg!(mw2_title_mp) { "code_post_gfx_mp.ff" } else { "code_post_gfx.ff" };
+        language::of(&game_root().join(first)).map(|(_, languages)| languages)
+    });
+    *LANGUAGE
+}
+
+// What a fastfile somebody added holds from language::READ_AS_AT on, as the title is to
+// read it, when it would refuse the file's own languages: a mod or a custom map is made
+// from one disc's files and plays on every disc, its texts as they are. Its language and
+// its pictures' places are read as the game's (mw2_install::language). The check is not
+// passed over instead: past it the loader takes the table of the game's language out of
+// the header, and skips one of another's.
+//
+// Added is what a mod serves and, in the multiplayer, an unsigned fastfile, which none of
+// the disc's and the update's is (hooks/unsigned_fastfiles.rs). The disc's own files,
+// which another disc's install can leave behind, keep the title's check.
+fn read_as_the_game_s(path: &Path) -> Option<Vec<u8>> {
+    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ff")) {
+        return None;
+    }
+    let (signed, languages) = language::of(path)?;
+    let added =
+        (cfg!(mw2_title_mp) && !signed) || crate::runtime::mods::mods().iter().any(|m| path.starts_with(&m.folder));
+    let game = game_language()?;
+    if !added || languages & game != 0 {
+        return None;
+    }
+    let name = c_string(path.file_name().unwrap_or_default().as_encoded_bytes());
+    let header = language::read_as(path, game, &game_root());
+    if header.is_some() {
+        log_info!("fastfiles: %s is another language's (%X), read as the game's (%X)", name.as_c_str(), languages, game);
+    } else {
+        log_warn!("fastfiles: %s is another language's (%X), and cannot be read as the game's (%X)", name.as_c_str(), languages, game);
+    }
+    header
+}
+
 fn trace_files() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| cfg!(feature = "diagnostics") && env::flag(c"MW2_TRACE_FILES"));
     *ON
@@ -481,7 +526,7 @@ fn open_file(guest_path: &[u8], desired_access: u32, disposition: u32, options: 
         if !existed && (resolved.exists() || fs::create_dir_all(&resolved).is_err()) {
             return Err(STATUS_OBJECT_NAME_NOT_FOUND);
         }
-        let file = File { path: resolved, is_directory: true, writable: false, open: Mutex::default() };
+        let file = File { path: resolved, is_directory: true, writable: false, read_as: None, open: Mutex::default() };
         (file, if existed { FILE_OPENED } else { FILE_CREATED })
     } else {
         // Truncating dispositions and a file that is not there yet both mean starting
@@ -512,7 +557,8 @@ fn open_file(guest_path: &[u8], desired_access: u32, disposition: u32, options: 
             FILE_OPENED
         };
         let open = Mutex::new(Open { handle: Some(handle), size, delete_on_close: false });
-        (File { path: resolved, is_directory: false, writable: file_writable, open }, information)
+        let read_as = if writable { None } else { read_as_the_game_s(&resolved) };
+        (File { path: resolved, is_directory: false, writable: file_writable, read_as, open }, information)
     };
     if trace_files() {
         log_kernel!(
@@ -609,11 +655,22 @@ kernel_import!(NtReadFile, |ctx, memory| {
         let mut open = file.open();
         let Some(handle) = open.handle.as_mut() else { return };
         seek(handle, offset);
+        let from = if file.read_as.is_some() { tell(handle) } else { 0 };
         let got = BOUNCE.with_borrow_mut(|bounce| {
             if bounce.len() < length as usize {
                 bounce.resize(length as usize, 0);
             }
             let got = read_fully(handle, &mut bounce[..length as usize]);
+            if let Some(header) = &file.read_as {
+                // The part of the read the header covers.
+                let start = from.max(language::READ_AS_AT);
+                let end = from.saturating_add(got as u64).min(language::READ_AS_AT + header.len() as u64);
+                if start < end {
+                    let to = (start - from) as usize..(end - from) as usize;
+                    let of = (start - language::READ_AS_AT) as usize..(end - language::READ_AS_AT) as usize;
+                    bounce[to].copy_from_slice(&header[of]);
+                }
+            }
             memory.store_bytes(buffer, &bounce[..got]);
             got
         });

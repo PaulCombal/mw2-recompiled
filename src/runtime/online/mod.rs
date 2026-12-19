@@ -276,7 +276,7 @@ fn chosen() -> &'static [(&'static CStr, Make)] {
 /// parent waits for it and has its exit status. None and nothing done everywhere
 /// else.
 pub fn enter_service_namespace() -> Option<i32> {
-    if !std::ptr::eq(chosen(), STEAM) {
+    if !steam_chosen() {
         return None;
     }
     steam::enter_namespace()
@@ -327,6 +327,12 @@ pub fn release_ports() {
     if let Some(Some(started)) = SERVICE.get() {
         started.service.release_ports();
     }
+}
+
+/// The player chose steam, whichever service started.
+pub fn steam_chosen() -> bool {
+    // By name: a const's uses need not share one address.
+    chosen().first().is_some_and(|&(name, _)| name == c"steam")
 }
 
 /// Its backend's name, "steam", "lan" or "server"; None without one.

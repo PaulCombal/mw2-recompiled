@@ -5,7 +5,7 @@
 // to Live and XAM stands in for the parts of it a private match needs: sessions,
 // invitations, and Live storage kept on this machine.
 
-use super::content::{SAVE_DEVICE_ID, save_root};
+use super::content::{CONTENT_DATA_SIZE, MARKETPLACE, Pack, SAVE_DEVICE_ID, packs, save_root, store_pack};
 use super::misc::{ERROR_NOT_FOUND, ERROR_SUCCESS};
 use super::net::{self, XNADDR_SIZE, XnAddr};
 use super::objects::{self, Kind, Object};
@@ -14,12 +14,13 @@ use crate::guest::{Memory, Register, kernel_import};
 use crate::log::{c_string, log_error, log_info, log_warn};
 use crate::runtime::online::{self, SESSION_INFO_SIZE, Session as SessionInfo, SessionListing, SessionNumber};
 use crate::runtime::online::{SessionFound, SessionSearch, SessionWant};
-use crate::runtime::{friends, notice, presence, signin};
+use crate::runtime::{friends, marketplace, notice, presence, signin};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ERROR_INVALID_HANDLE: u32 = 0x0006;
 const ERROR_NOT_ENOUGH_MEMORY: u32 = 0x0008;
@@ -324,6 +325,14 @@ kernel_import!(XamShowSigninUI, |ctx, _memory| {
         notice::live_off();
     }
     signin::ask();
+    ctx.r3.u64 = u64::from(ERROR_SUCCESS);
+});
+
+// (user, entry point, offer id, content categories): the multiplayer's "Downloadable
+// content", which shows the map packs here (marketplace.rs). Asked for only by a player
+// signed in to Xbox LIVE; the title reads a negative answer as the Marketplace failing.
+kernel_import!(XamShowMarketplaceUI, |ctx, _memory| {
+    marketplace::open();
     ctx.r3.u64 = u64::from(ERROR_SUCCESS);
 });
 
@@ -1459,12 +1468,16 @@ kernel_import!(XMsgCancelIORequest, |ctx, memory| {
 // ---- enumerators ------------------------------------------------------------------
 
 // Enumerators: the title asks XAM for a list -- content packages, Live's title servers,
-// friends -- by a handle it then pages through. Nothing here has any of those to list,
-// so every enumeration ends at once, which is what the console answers for a player with
-// no downloaded content and a Live with no servers for the title.
+// friends -- by a handle it then pages through. Only downloadable content has anything
+// in it here, the packs the launcher installed (content::packs); every other enumeration
+// ends at once, which is what the console answers for a player with no saved content and
+// a Live with no servers for the title.
 struct Enumerator {
     /// the caller's private block, XamCreateEnumeratorHandle's
     extra: u32,
+    /// what it lists, and how many of them were given
+    packs: Vec<Pack>,
+    given: AtomicUsize,
 }
 
 impl Drop for Enumerator {
@@ -1482,7 +1495,7 @@ fn enumerator_of(object: &Object) -> Option<&Enumerator> {
     }
 }
 
-fn new_enumerator(memory: Memory, extra_size: u32) -> u32 {
+fn new_enumerator(memory: Memory, extra_size: u32, packs: Vec<Pack>) -> u32 {
     let mut extra = 0;
     if extra_size != 0 {
         extra = allocate_guest(extra_size, 16);
@@ -1491,14 +1504,12 @@ fn new_enumerator(memory: Memory, extra_size: u32) -> u32 {
         }
         memory.zero(extra, extra_size);
     }
-    objects::lock().insert(Object::new(Kind::Other(Box::new(Enumerator { extra }))))
+    objects::lock().insert(Object::new(Kind::Other(Box::new(Enumerator { extra, packs, given: AtomicUsize::new(0) }))))
 }
-
-const XCONTENT_DATA_SIZE: u32 = 0x134;
 
 // (user, app, openMessage, closeMessage, extraSize, itemCount, flags, handleOut)
 kernel_import!(XamCreateEnumeratorHandle, |ctx, memory| {
-    let handle = new_enumerator(memory, ctx.r7.as_u32());
+    let handle = new_enumerator(memory, ctx.r7.as_u32(), Vec::new());
     let out = ctx.r10.as_u32();
     if out != 0 {
         memory.store_u32(out, handle);
@@ -1517,12 +1528,18 @@ kernel_import!(XamGetPrivateEnumStructureFromHandle, |ctx, memory| {
     ctx.r3.u64 = u64::from(if extra.is_some() { ERROR_SUCCESS } else { ERROR_INVALID_HANDLE });
 });
 
-// (user, device, contentType, flags, itemCount, bufferSizeOut, handleOut)
+// (user, device, contentType, flags, itemCount, bufferSizeOut, handleOut). Downloadable
+// content lists the packs installed, on the one device there is.
 kernel_import!(XamContentCreateEnumerator, |ctx, memory| {
-    let handle = new_enumerator(memory, 0);
+    let (device, content_type) = (ctx.r4.as_u32(), ctx.r5.as_u32());
+    let packs = if content_type == MARKETPLACE && (device == 0 || device == SAVE_DEVICE_ID) { packs() } else { Vec::new() };
+    if content_type == MARKETPLACE {
+        log_info!("content: %u downloadable package%s to list", packs.len() as u32, if packs.len() == 1 { c"" } else { c"s" });
+    }
+    let handle = new_enumerator(memory, 0, packs);
     let (size, out) = (ctx.r8.as_u32(), ctx.r9.as_u32());
     if size != 0 {
-        memory.store_u32(size, ctx.r7.as_u32().wrapping_mul(XCONTENT_DATA_SIZE));
+        memory.store_u32(size, ctx.r7.as_u32().wrapping_mul(CONTENT_DATA_SIZE));
     }
     if out != 0 {
         memory.store_u32(out, handle);
@@ -1530,14 +1547,37 @@ kernel_import!(XamContentCreateEnumerator, |ctx, memory| {
     ctx.r3.u64 = u64::from(if handle != 0 { ERROR_SUCCESS } else { ERROR_NOT_ENOUGH_MEMORY });
 });
 
-// (handle, flags, buffer, bufferSize, itemsOut, overlapped)
+// (handle, flags, buffer, bufferSize, itemsOut, overlapped): as many of the rest as the
+// buffer holds, the buffer's remainder cleared, since the title reads items until one
+// has no content type; or no more files.
 kernel_import!(XamEnumerate, |ctx, memory| {
     let object = objects::lock().lookup(ctx.r3.as_u32()).cloned();
-    if object.as_deref().and_then(enumerator_of).is_none() {
+    let Some(enumerator) = object.as_deref().and_then(enumerator_of) else {
         ctx.r3.u64 = u64::from(ERROR_INVALID_HANDLE);
         return;
-    }
+    };
+    let (buffer, size) = (ctx.r5.as_u32(), ctx.r6.as_u32());
     let overlapped = ctx.r8.as_u32();
+    let given = enumerator.given.load(Ordering::Relaxed);
+    let room = if buffer == 0 { 0 } else { (size / CONTENT_DATA_SIZE) as usize };
+    let count = enumerator.packs.len().saturating_sub(given).min(room);
+    if count > 0 {
+        memory.zero(buffer, size);
+        for (i, pack) in (0u32..).zip(&enumerator.packs[given..given + count]) {
+            store_pack(memory, buffer + i * CONTENT_DATA_SIZE, pack);
+        }
+        enumerator.given.store(given + count, Ordering::Relaxed);
+        if ctx.r7.as_u32() != 0 {
+            memory.store_u32(ctx.r7.as_u32(), count as u32);
+        }
+        if overlapped != 0 {
+            complete_overlapped_ex(memory, overlapped, ERROR_SUCCESS, ERROR_SUCCESS, count as u32);
+            ctx.r3.u64 = u64::from(ERROR_IO_PENDING);
+        } else {
+            ctx.r3.u64 = u64::from(ERROR_SUCCESS);
+        }
+        return;
+    }
     if overlapped != 0 {
         complete_overlapped_ex(memory, overlapped, ERROR_FUNCTION_FAILED, 0x8007_0000 | ERROR_NO_MORE_FILES, 0);
         ctx.r3.u64 = u64::from(ERROR_IO_PENDING);

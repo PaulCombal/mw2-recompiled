@@ -28,6 +28,7 @@ mod clock;
 mod cnum;
 mod download;
 mod driver;
+mod dlc;
 mod draw;
 mod fastfile;
 mod input;

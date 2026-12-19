@@ -16,7 +16,7 @@ set string chainAliasName;
 set string mixerGroup;
 set reusable soundFile;
 set block soundFile XFILE_BLOCK_TEMP;
-set count soundFile 1; // one entry per zone language; stock zones have one
+set count soundFile zone_languages; // one entry per language of the zone: one in the disc's, eight in a map pack's
 set reusable speakerMap;
 
 // SoundFile

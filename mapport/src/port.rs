@@ -6,7 +6,7 @@
 use crate::convert::map_rel;
 use crate::decals::{ground_code, layer_code};
 use crate::error::{Error, Result};
-use crate::fastfile::{Fastfile, read_fastfile, xbox_fastfile};
+use crate::fastfile::{Fastfile, disc_language, read_fastfile, xbox_fastfile};
 use crate::num::{load, store};
 use crate::paths::{file_name, path_of, utf8};
 use crate::porter::{Breakable, ColourSwap, Log, Porter, StockFile, Teams, port_error};
@@ -1297,7 +1297,9 @@ impl MapPort {
         let w = reader::write_tree(&mut self.st, t, x, reader::xbox(), &options, None)?;
         let mut zone = w.zone;
         reserve_callback_block(&mut self.st, &mut zone, t)?;
-        let file = xbox_fastfile(&zone, &pak_table(&mut self.st, w.written)?);
+        // No conversion starts without this stock file (run).
+        let language = self.by_name.get("code_post_gfx_mp.ff").map_or(1, |stock| disc_language(stock));
+        let file = xbox_fastfile(&zone, &pak_table(&mut self.st, w.written)?, language);
         let parent = to.parent().unwrap_or(Path::new(""));
         std::fs::create_dir_all(parent).map_err(|e| fs_error("cannot create directories", &e, &[parent]))?;
         let part = with_suffix(to, ".part");
@@ -1319,6 +1321,18 @@ impl MapPort {
         let Some(cpg) = stock(&self.by_name, "code_post_gfx_mp.ff") else {
             return Err(port_error("code_post_gfx_mp.ff (from the console) is needed next to the stock maps"));
         };
+        // The map is marked as from one disc (write), and takes pictures from any of these.
+        let language = disc_language(&cpg);
+        let other = self
+            .by_name
+            .iter()
+            .find(|(_, p)| mw2_install::language::of(p).is_some_and(|(_, languages)| languages & language == 0));
+        if let Some((name, _)) = other {
+            return Err(port_error(format!(
+                "the game's files are of discs in two languages ({name} is not in code_post_gfx_mp.ff's): install the \
+                 game again from your disc, then add the map"
+            )));
+        }
         let mut maps = Vec::new();
         let mut loads = Vec::new();
         for (n, p) in &self.by_name {

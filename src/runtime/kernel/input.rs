@@ -4,7 +4,7 @@ use crate::guest::{Memory, Register, kernel_import};
 use crate::log::{c_string, format_text, log_info, log_warn};
 #[cfg(feature = "diagnostics")]
 use crate::runtime::{bridge, clock, pacing_trace, player, stutters};
-use crate::runtime::{console, friends, guide, online, signin};
+use crate::runtime::{console, friends, guide, marketplace, online, signin};
 use sdl::{Axis, Button, Pad};
 use std::ffi::CStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -566,6 +566,7 @@ kernel_import!(XamInputGetState, |ctx, memory| {
     if pad.is_none() && elsewhere == 0 && !script_stands_in {
         // Nothing is held at a controller that is not there -- the keyboard's with every
         // key up: the screens hear it, so that their next press of a key counts as one.
+        marketplace::input(user, 0);
         friends::input(user, 0);
         guide::input(user, 0);
         signin::input(user, 0);
@@ -613,8 +614,8 @@ kernel_import!(XamInputGetState, |ctx, memory| {
     }
 
     // The system's screens take the controllers while one is open, the left stick moving
-    // through it as the d-pad does: the friends screen, the guide, then the sign-in
-    // screen, each reached only while none before it is open. The Guide button -- or Back
+    // through it as the d-pad does: the downloadable content, the friends screen, the
+    // guide, then the sign-in screen, each reached only while none before it is open. The Guide button -- or Back
     // and Start together, where the system keeps that button for itself, or Home -- opens
     // the guide at the first controller and the sign-in screen at the others.
     let stick = if axes[1] > 16000 {
@@ -626,7 +627,8 @@ kernel_import!(XamInputGetState, |ctx, memory| {
     };
     let guide_pressed = down(Button::GUIDE) || b & (BACK | START) == BACK | START;
     let held = b | stick | if guide_pressed { signin::GUIDE } else { 0 };
-    let picking = friends::input(user, held);
+    let shopping = marketplace::input(user, held);
+    let picking = friends::input(user, if shopping { 0 } else { held }) || shopping;
     let guided = guide::input(user, if picking { 0 } else { held }) || picking;
     let taken = signin::input(user, if guided { 0 } else { held }) || guided;
     b &= !signin::GUIDE;

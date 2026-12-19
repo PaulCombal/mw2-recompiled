@@ -215,6 +215,8 @@ pub struct Walker<'a, V: Visitor> {
     asset_count: u32,
     lod_info: Option<StructId>,
     surfs: Option<StructId>,
+    /// zone_languages's value.
+    languages: i64,
 }
 
 fn too_large(pos: usize) -> Error {
@@ -239,7 +241,15 @@ impl<'a, V: Visitor> Walker<'a, V> {
             asset_count: 0,
             lod_info: schema.infos.get("XModelLodInfo").copied(),
             surfs: schema.infos.get("XModelSurfs").copied(),
+            languages: 1,
         }
+    }
+
+    /// How many languages the zone's fastfile holds (fastfile::Fastfile), which the rules
+    /// name zone_languages: 1 unless told.
+    pub fn languages(mut self, languages: u32) -> Self {
+        self.languages = i64::from(languages);
+        self
     }
 
     pub fn position(&self) -> usize {
@@ -396,6 +406,9 @@ impl<'a, V: Visitor> Walker<'a, V> {
     }
 
     fn lookup(&self, r: &ExprRef, idx: &[i64]) -> Result<i64> {
+        if r.is_languages {
+            return Ok(self.languages);
+        }
         let info_name = || &self.s.structs[r.info].name;
         let mut found = self.vars[r.info].as_ref();
         if r.is_index {
@@ -1016,7 +1029,8 @@ impl<'a, V: Visitor> Walker<'a, V> {
                     return Err(Error::new(format!("asset {k} has a type the rules do not describe ({ty})")));
                 };
                 self.asset_type = ty;
-                self.load_asset_ptr(info, &b, 8 * k + 4)?;
+                self.load_asset_ptr(info, &b, 8 * k + 4)
+                    .map_err(|error| Error::new(format!("asset {k} of {count}, of type {ty}: {error}")))?;
             }
             self.asset_count = count;
         }

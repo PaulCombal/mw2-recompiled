@@ -30,6 +30,8 @@ pub struct Block {
 #[derive(Debug)]
 pub struct ExprRef {
     pub is_index: bool,
+    /// `zone_languages`: how many languages the zone's fastfile holds (fastfile.rs).
+    pub is_languages: bool,
     pub info: StructId,
     pub names: Vec<String>,
     /// The names, resolved from info.
@@ -356,19 +358,24 @@ impl Schema {
             *at += 1;
             return Ok(Node::number(0));
         }
+        if t == "zone_languages" {
+            refs.push(ExprRef { is_index: false, is_languages: true, info: 0, names: Vec::new(), chain: Vec::new() });
+            *at += 1;
+            return Ok(Node { op: Op::Ref, value: refs.len() as i64 - 1, kids: Vec::new() });
+        }
         // 'Type - Owner::array': which element of that array the Type being loaded is.
         if let Some(&info) = self.infos.get(&t)
             && *at + 2 < p.end()
             && p.toks[*at + 1] == "-"
             && p.toks[*at + 2].contains("::")
         {
-            refs.push(ExprRef { is_index: true, info, names: Vec::new(), chain: Vec::new() });
+            refs.push(ExprRef { is_index: true, is_languages: false, info, names: Vec::new(), chain: Vec::new() });
             *at += 3;
             return Ok(Node { op: Op::Ref, value: refs.len() as i64 - 1, kids: Vec::new() });
         }
         let (info, chain) = self.resolve(&t, root)?;
         let names = chain.iter().map(|&m| self.members[m].name.clone()).collect();
-        refs.push(ExprRef { is_index: false, info, names, chain });
+        refs.push(ExprRef { is_index: false, is_languages: false, info, names, chain });
         let mut n = Node { op: Op::Ref, value: refs.len() as i64 - 1, kids: Vec::new() };
         while *at + 1 < p.end() && p.toks[*at + 1] == "[" {
             let mut j = *at + 1;

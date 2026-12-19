@@ -691,6 +691,12 @@ impl<'a> Walk<'a> {
     fn lookup(&self, r: &ExprRef, idx: &[i64]) -> Result<i64> {
         let mut found = self.vars[r.info];
         let info_name = &self.s.structs[r.info].name;
+        // `zone_languages`: the zone's language count. The converter reads and writes the
+        // disc's and its own zones, which hold one language; a map pack's hold eight, which
+        // it reads nothing of.
+        if r.is_languages {
+            return Ok(1);
+        }
         if r.is_index {
             let inst = found.ok_or_else(|| Error::new(format!("a rule needs the index of {info_name}")))?;
             return Ok(self.insts[inst].index);

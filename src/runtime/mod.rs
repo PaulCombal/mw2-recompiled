@@ -42,6 +42,8 @@ pub mod install;
 #[deny(unsafe_code)]
 pub mod kernel;
 #[deny(unsafe_code)]
+pub mod marketplace;
+#[deny(unsafe_code)]
 pub mod mods;
 pub mod notice;
 pub mod online;

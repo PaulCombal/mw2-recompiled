@@ -28,6 +28,7 @@ pub enum Which {
     Signin,
     Friends,
     Guide,
+    Marketplace,
 }
 
 const XN_SYS_UI: u32 = 0x0000_0009;

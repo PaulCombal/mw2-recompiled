@@ -244,6 +244,36 @@ pub fn mod_folders(game_folder: &Path, list: &[u8], game: ModGame) -> Vec<PathBu
     folders
 }
 
+/// Whether `name`, a folder of `dlc/`, is an installed package's: up to 42 letters and
+/// digits, the most the console's content data holds, with `<name>.txt` beside it, which
+/// the launcher writes last (launcher/src/dlc.rs). The game lists the same ones
+/// (src/runtime/kernel/content.rs).
+pub fn is_dlc_folder(root: &Path, name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 42
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && root.join(name).is_dir()
+        && root.join(format!("{name}.txt")).is_file()
+}
+
+/// The folders of the downloadable content the launcher installed: `dlc/<package>`
+/// beside the game folder (is_dlc_folder), each a package's files, which the multiplayer
+/// mounts as a drive and loads its maps from (src/runtime/kernel/content.rs).
+pub fn dlc_folders(game_folder: &Path) -> Vec<PathBuf> {
+    let root = game_folder.parent().unwrap_or(Path::new("")).join("dlc");
+    let mut folders: Vec<PathBuf> = match fs::read_dir(&root) {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_dlc_folder(&root, name))
+            .map(|name| root.join(name))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    folders.sort_by_cached_key(|path| native_order(path));
+    folders
+}
+
 fn fastfiles_in(folder: &Path, own_only: bool) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(folder) {
@@ -262,11 +292,12 @@ fn fastfiles_in(folder: &Path, own_only: bool) -> Vec<PathBuf> {
 /// executables, which carry a few of their own. The fastfiles are the game's own, from
 /// the disc and the update, unless `custom_maps` (MW2_CUSTOM_MAPS): then every one, a
 /// custom map's included. Without it the multiplayer loads no other, and the pass does
-/// not read one either. Then the fastfiles of the mods in `mods` (mod_folders), which
-/// the game loads in place of its own of the same name or as files it has not got.
+/// not read one either. Then the fastfiles of the downloadable content (dlc_folders),
+/// and of the mods in `mods` (mod_folders), which the game loads in place of its own of
+/// the same name or as files it has not got.
 pub fn game_files(game: &Path, custom_maps: bool, mods: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = fastfiles_in(game, !custom_maps);
-    for folder in mods {
+    for folder in dlc_folders(game).iter().chain(mods) {
         files.extend(fastfiles_in(folder, false));
     }
     for executable in ["default.xex", "default_mp.xex"] {
@@ -330,11 +361,14 @@ pub unsafe fn fingerprint(
             continue;
         }
         text.extend_from_slice(b"file ");
-        // A mod's by its folder too: it may carry a file of the game's name.
+        // A mod's or a package's by its folder too, mods/<name>/ or dlc/<name>/: it may
+        // carry a file of the game's name.
         if file.parent() != Some(game)
-            && let Some(folder) = file.parent().and_then(Path::file_name)
+            && let Some(parent) = file.parent()
+            && let (Some(kind), Some(folder)) = (parent.parent().and_then(Path::file_name), parent.file_name())
         {
-            text.extend_from_slice(b"mods/");
+            text.extend_from_slice(&utf8(Path::new(kind)));
+            text.push(b'/');
             text.extend_from_slice(&utf8(Path::new(folder)));
             text.push(b'/');
         }

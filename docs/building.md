@@ -415,6 +415,7 @@ README's banner, tiles and headings into `docs/images/readme/`.
 | `src/input.rs` | the keyboard, a controller and the pointer read as Dear ImGui's IO and SDL3 backend read them: its event queue and repeats |
 | `src/mods.rs` | mods: listed, added from a zip file or a web address, enabled for a game, both or neither (`MW2_MODS`), removed ([mods.md](mods.md)) |
 | `src/catalogue.rs` | the curated mods BROWSE lists: the list downloaded and read, a mod's `mod.toml`, a mod installed with its SHA-256 checked ([mods.md](mods.md#curated-mods)) |
+| `src/dlc.rs` | the map packs: a package of the title's downloadable content, or a zip holding it, checked and taken out into `dlc/`, listed, removed ([saves.md](saves.md#downloadable-content)) |
 | `src/maps.rs` | custom maps: listed, added (a PC map converted, a 360 one checked, copied, a picture made from the `.iwd`), put in or out of the game, removed ([gameplay.md](gameplay.md)); the PC game's folder, Steam's copy found |
 | `src/precompile.rs` | every shader of the game compiled before it is played ([rendering.md](rendering.md#every-shader-compiled-before-play)), read out by the zone crate and built on the shaders crate, on threads of its own; its log |
 | `src/setup.rs` | the install: checks the disc, gets the update, patches the executables, copies the files, on the `install` crate; the progress a job reports to the window (`Progress`) |
@@ -435,13 +436,15 @@ README's banner, tiles and headings into `docs/images/readme/`.
 An install (`src/setup.rs`), in order: the disc's two executables are read and
 their images checked against the known disc's, by the SHA-256 the launcher's
 `build.rs` takes of `mw2/tu0/*.pe` and, for what the update makes, `mw2/*.pe`; the disc is told by the media id in their
-headers (USA/Europe `2C8C0267`, Spain `11D15B16`), and each has its own title
-update 6: the same patches to the code, with fastfiles in the disc's language.
+headers (USA/Europe `2C8C0267`, France `2BC527C6`, Italy `6F02EF28`,
+Spain `11D15B16`), and each has its own title update 6: the same patches to the
+code, with fastfiles in the disc's language.
 A fastfile's header carries a mask of its languages (`1 << language`: English
-`0x01`, Spanish `0x10`); the first the title loads sets the game's language
-(`loc_language`), and a later one sharing no language with it ends the run with
-"Language mismatch on download content", so one disc's update cannot go with
-another. The update is taken from the file or folder given, from a package left
+`0x01`, French `0x02`, Italian `0x08`, Spanish `0x10`); the first the title
+loads sets the game's language (`loc_language`), and a later one sharing no
+language with it ends the run with "Language mismatch on download content", so
+one disc's update cannot go with another. A mod's file and a custom map are read
+as being in the game's language ([mods.md](mods.md#language)). The update is taken from the file or folder given, from a package left
 beside the launcher, or downloaded from CoD Xenon's archive of title updates
 (`codxenon/xbox360-title-updates`, its maintainer's suggestion), from a
 fork that adds the other languages' (`PaulCombal/xbox360-title-updates`), at a
@@ -465,7 +468,7 @@ The window tells what `game/` holds the same way, before its first frame
 (`setup::state`): installed when both executables' images are the ones the
 build was made from, needing the update when each is that or the disc's, and
 not installed otherwise; and installed but mixed when a fastfile in `game/`,
-signed (`IWff0100`) or not (`IWffu100`, the campaign's and a custom map's),
+signed (`IWff0100`) or not (`IWffu100`, the campaign's), but for a custom map's,
 shares no language with `patch_mp.ff`, which every multiplayer start loads
 (`common_mp.ff` in a `--tu0` build). The title stops on such a file when it
 loads it, and an install from one disc over another's left them before the copy
@@ -492,8 +495,12 @@ does the same from a terminal; with no disc it updates the install in place.
 
 The screen is a description (`ui::Frame`) that `src/window.rs` fills each frame from
 a list of entries, each with an action and the text the pane shows for it.
-PROFILES, GRAPHICS & AUDIO, NETWORK, MAPS, MODS and REPORT A BUG swap the list for their own (`profile_entries`,
-`graphics_entries`, `network_entries`, `maps_entries`, `mods_entries`, `report_entries`). MAPS holds CUSTOM MAPS
+PROFILES, GRAPHICS & AUDIO, NETWORK, DOWNLOADABLE CONTENT, MAPS, MODS and REPORT A BUG swap the list for their own (`profile_entries`,
+`graphics_entries`, `network_entries`, `map_packs_entries`, `maps_entries`, `mods_entries`, `report_entries`).
+DOWNLOADABLE CONTENT, as the game's menu names it, shows the two map packs, each INSTALLED or NOT INSTALLED: one
+not installed is added from the file dialog, one installed is removed after a question; ADD DLC adds either. A
+pack's file dropped on the window, on any screen, is added there, and `mw2-launcher --add-dlc <file>` adds one from a terminal
+(`src/dlc.rs`). MAPS holds CUSTOM MAPS
 (`MW2_CUSTOM_MAPS`), which turns off at once and on only from a screen that says first what a fastfile
 nobody signed can do (`maps_warning`); PC GAME, the PC game's folder a conversion takes shared pictures and
 sounds from (`maps::pc_game`, a folder dialog); ADD MAP; and one custom map at a time (left and right for
@@ -574,6 +581,9 @@ their expressions (`src/expr.rs`), and `src/rules.rs` embeds `defs/` (`build.rs`
 reads it once. `src/walker.rs` walks every asset of a zone in the loader's order,
 keeping each memory block's position as the loader does, and fails unless the walk
 ends at the zone's last byte with each block at the size the header gives.
+A localised fastfile, a map pack's, holds an asset per language where the
+rules say `zone_languages` (each sound alias's sound files), which `fastfile::read`
+gives from the header's language mask and the walker is told (`Walker::languages`).
 `src/shaders.rs` lists the shaders it meets, and the ones each executable carries,
 as the game hands them to the renderer, named by `mw2_shaders::shader::hash`; vertex
 shaders are bound for their pass's declaration as the title binds them
@@ -649,9 +659,9 @@ and rewrite the image once it is decrypted and its compression undone. The
 result is stored with neither, as an update leaves it on the console. A patch
 is for one executable: the image key it holds, decrypted with the new header's
 key, must be the executable's own, so another region's patch is refused
-(the Polish and Russian updates on the USA/Europe or Spanish disc) rather than
+(the Polish and Russian updates on the discs the launcher installs) rather than
 applied to bytes it was not made for; the French, German, Italian, Spanish and
-USA/Europe ones apply to either disc. Both ports follow the C step by step and
+USA/Europe ones apply to any of them. Both ports follow the C step by step and
 make the same bytes as XenonRecomp's patcher for each of those, and refuse what
 it refuses.
 
@@ -852,7 +862,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `src/runtime/gpu/vulkan/` | the Vulkan renderer: draws, targets, resolves, frames, pipelines and pipeline libraries, the texture cache, the recorder thread, the display table, the presenter window, its backdrop, the GPU's busy time and RenderDoc capture |
 | `shaders/` | the crate the game shares with the launcher: the shader translator (`src/shader/`, [shaders.md](shaders.md)), the device and pipeline layout (`src/pipeline.rs`), a shader's build (`src/shader_build.rs`) and the compile pass's marker (`src/marker.rs`); the `translate-shader` tool (`translate_shader.rs`): the translator against a real driver, without the game; `evaluate.py` runs the translator's SPIR-V against Xenia's results (with `evaluate_dump.rs`) |
 | `wmapro/` | the XMA frame decoder, a port of FFmpeg's, which the game and the launcher's menu sounds share; LGPL 2.1 or later, see its `NOTICE.md` ([audio.md](audio.md)) |
-| `src/runtime/screen.rs`, `signin.rs`, `friends.rs`, `guide.rs` | the system's screens over the title |
+| `src/runtime/screen.rs`, `signin.rs`, `friends.rs`, `guide.rs`, `marketplace.rs` | the system's screens over the title |
 | `src/runtime/console.rs` | the scripted console: commands into the title's command buffer |
 | `src/runtime/mods.rs` | `MW2_MODS`: the mods that are on, their settings and the fingerprint copies online must share ([mods.md](mods.md)) |
 | `src/runtime/notice.rs` | the notice along the bottom of the screen at a start with mods enabled ([mods.md](mods.md#online)) |

@@ -106,6 +106,38 @@ scripts as they come. A mod is therefore trusted as a program is, and naming it 
 `MW2_MODS` is that trust. No mod comes from another player: the title has no path that
 fetches a file.
 
+### Language
+
+A fastfile is marked with its languages, and the title stops on one that shares none with
+the first it loaded, the disc's ("Language mismatch on download content"). What `map-port`
+and the launcher make is marked with the language of the disc whose files it was made from,
+and would so be refused on another's. The runtime reads an added fastfile as one made
+for the game's disc (`src/runtime/kernel/files.rs`, `install/src/language.rs`): one a mod
+serves and, in the multiplayer, an unsigned one, which is a custom map. The file itself is
+not changed, and its texts stay as they were written. Two things of its header are:
+
+- its language mark, by which the loader also finds the table of the pictures it streams;
+- where those pictures are. The discs' picture archives (`imagefile<n>.pak`) are the same
+  but for one picture of `imagefile3.pak`, at byte 6252633, whose size is each language's:
+  the archive has 11832561 bytes on the USA/Europe disc, 11832550 on the French, 11832542
+  on the Italian and the Spanish. What follows that picture is moved by the difference, unless it
+  already is where a file of the game's disc has a picture: the map converter used to mark
+  every map English, whatever the disc it was made from.
+
+A file is refused as before when it is in several languages, as it holds some assets once
+for each, or when it streams a picture that is at no place of the game's disc even so. A
+PC map is not converted from a game folder that mixes two discs' files.
+
+A streamed sound is not moved: where it is in `packfile1.pak`, which differs from disc to
+disc, is inside the file's compressed zone. A custom map can hold one, its background
+ambience, and on another language's disc than its own plays the wrong part of the archive
+there, or nothing when the archive ends before it. A PC map converted on the disc it is played with has it right.
+
+The disc's and the update's files keep the check. So do the map packs' own, which need
+nothing: their maps are marked with eight languages, every disc's the launcher installs
+among them, and the two files they hold in English alone, `patch_mp.ff` and `dlc2_ui_mp.ff`,
+are loaded from the title update instead.
+
 ### Shaders
 
 A mod's fastfiles carry shaders, which must be compiled before the game starts like the

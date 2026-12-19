@@ -37,7 +37,7 @@
 
 | You need | |
 |---|---|
-| **Game** | an ISO of the Xbox 360 disc, version 1.0.557: the USA/Europe or the Spanish one. The launcher checks it and downloads title update 6 itself. |
+| **Game** | an ISO of the Xbox 360 disc, version 1.0.557: the USA/Europe, French, Italian or Spanish one. The launcher checks it and downloads title update 6 itself. |
 | **System** | Linux or Windows, 64-bit, with a processor that has SSE4.2 (Intel since 2008, AMD since 2011) |
 | **Graphics** | Vulkan 1.2 |
 | **Disk** | 8 GB |
@@ -56,6 +56,7 @@
 | **PROFILES** | rename yourself or switch profile; set the multiplayer rank and prestige; unlock everything; open the campaign's and Special Ops' missions |
 | **GRAPHICS & AUDIO** | fullscreen, aspect ratio, resolution, stretching, antialiasing, texture filtering, shadows, frame rate limit and field of view (below); voice chat and the microphone, with a level meter |
 | **NETWORK** | how the multiplayer reaches other players: NONE (this PC only), LAN, SERVER or STEAM ([below](#online)) |
+| **DOWNLOADABLE CONTENT** | adds the multiplayer's DLC, its two map packs, the Stimulus and Resurgence Packages, from their Xbox 360 downloads: the package itself, or the zip holding it (dropping it on the window works too) |
 | **MAPS** *(beta)* | adds a map made for the PC game ([below](#mods)) |
 | **MODS** | installs a curated mod (BROWSE), adds one from its zip file or web address, and turns mods on or off ([below](#mods)) |
 | **CHECK FOR UPDATES** | installs a newer release over this one |

@@ -41,14 +41,14 @@ fn read(path: &Path, tables: &mut Option<BindTables>, counts: &mut BindCounts) -
     }
     let tables = tables.as_ref().ok_or_else(|| Error::new("give the executables (.xex) before the fastfiles"))?;
     let from = Instant::now();
-    let zone = fastfile::read(path)?;
+    let file = fastfile::read(path)?;
     let inflate = from.elapsed().as_secs_f64() * 1000.0;
-    let (shaders, these) = shaders::shaders(&zone, tables)?;
+    let (shaders, these) = shaders::shaders(&file.zone, file.languages, tables)?;
     counts.bound += these.bound;
     counts.unbound += these.unbound;
     counts.no_declaration += these.no_declaration;
     counts.own_shader += these.own_shader;
-    Ok(Read { shaders, size: zone.len(), inflate: Some(inflate) })
+    Ok(Read { shaders, size: file.zone.len(), inflate: Some(inflate) })
 }
 
 fn main() -> ExitCode {

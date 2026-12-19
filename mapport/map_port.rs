@@ -360,7 +360,7 @@ fn make_patch(file: &str, out_file: &str, rest: &[&str]) -> Result<u8> {
     let chosen = entries.clone();
     let entries = patch::with_what_they_need(&mut st, &tree, &entries)?;
     let count = entries.len();
-    let (zone, ff) = patch::patch_file(&mut st, &tree, entries, &chosen, rules, plat)?;
+    let (zone, ff) = patch::patch_file(&mut st, &tree, entries, &chosen, rules, plat, fastfile::disc_language(Path::new(file)))?;
     std::fs::write(out_file, &ff).map_err(|_| Error::new(format!("cannot write {out_file}")))?;
     out(&format!("{out_file}: {} assets, {zone} bytes of zone, {} bytes\n", count, ff.len()));
     Ok(0)

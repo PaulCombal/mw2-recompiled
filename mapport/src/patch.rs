@@ -510,8 +510,8 @@ fn show_target(st: &mut Store, child: Option<NodeId>, path: &str, cx: &mut Show)
 /// are, with the stock zone's script strings: what they point at elsewhere in the stock
 /// zone is written with them, and a picture streamed from the disc's picture packs keeps
 /// its pak entries (the stock file read with crate::port::mark_streamed). `chosen`: the
-/// entries asked for, whose values are checked again once written. The zone's length and
-/// the file.
+/// entries asked for, whose values are checked again once written. `language`: the stock
+/// file's (crate::fastfile::disc_language). The zone's length and the file.
 pub fn patch_file(
     st: &mut Store,
     stock: &Tree,
@@ -519,6 +519,7 @@ pub fn patch_file(
     chosen: &[NodeId],
     schema: &'static Schema,
     plat: &'static Platform,
+    language: u32,
 ) -> Result<(usize, Vec<u8>)> {
     let tree = Tree {
         platform: stock.platform.clone(),
@@ -585,7 +586,7 @@ pub fn patch_file(
             )));
         }
     }
-    Ok((written.zone.len(), crate::fastfile::xbox_fastfile(&written.zone, &table)))
+    Ok((written.zone.len(), crate::fastfile::xbox_fastfile(&written.zone, &table, language)))
 }
 
 // Every pointer to something loaded earlier that the nodes under a root hold, without

@@ -958,7 +958,8 @@ first run of a later release moves them, and their markers, to `cache/`
   declaration the title made for it. The list is 15,044 shaders. The
   fastfiles are the disc's and the update's, by name, unless custom maps are
   on (`MW2_CUSTOM_MAPS`): then every one in `game/`, as the multiplayer loads
-  them then.
+  them then. Then the map packs' in `dlc/` (`marker::dlc_folders`,
+  [saves.md](saves.md#downloadable-content)): 16,090 with both, and the mods'.
 - **The build.** Each one is translated and compiled on every core as the
   game would (`shader_build::build`): same translator, layout, depth format and
   scale, on the device the game's window would draw on. The pass reuses the

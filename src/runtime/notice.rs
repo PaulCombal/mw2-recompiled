@@ -2,7 +2,7 @@
 // notifications are: no screen opens, the title is not told (screen.rs's XN_SYS_UI), and
 // play goes on under it. The presenter draws it when no system screen is open.
 //
-// Three are shown:
+// Shown:
 // - at a start with mods on (mods::fingerprint): that online this copy plays only with
 //   copies of the same mods (version::network, docs/mods.md);
 // - when the player asks to sign in to Xbox LIVE with no network chosen (xam.rs's
@@ -13,7 +13,14 @@
 //   beside the title's own "no longer valid for online play"): which release, and that
 //   the launcher updates to it;
 // - when another player on LAN or a server invites this one (online/players.rs): who,
-//   and that the guide joins their game, as the console's game invitation said.
+//   and that the guide joins their game, as the console's game invitation said;
+// - when Find Game opens on LAN (hooks/newer_release.rs), whose list is empty as LAN has
+//   no matchmaking: which menus play there, or, with Steam chosen and not reached, that
+//   Steam is needed and the game restarted;
+// - when Find Game opens on a server or Steam with map packs installed, once a run
+//   (hooks/newer_release.rs): which, and that a search finds only players with the same
+//   ones, the title's matchmaking queries matching the map-pack context exactly
+//   (docs/saves.md#downloadable-content).
 
 use super::screen::{self, Font, Image, Sheet};
 use std::sync::Mutex;
@@ -28,6 +35,9 @@ enum Notice {
     LiveOff,
     NewerRelease,
     Invited,
+    NoFindGame,
+    NoSteam,
+    MapPacks,
 }
 
 static SHOWN: Mutex<Option<(Notice, Instant)>> = Mutex::new(None);
@@ -57,6 +67,24 @@ pub fn newer_release(version: &[u8]) {
     let shown = version.strip_prefix(b"v").unwrap_or(version);
     *NEWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = shown.to_vec();
     show(Notice::NewerRelease);
+}
+
+/// Shows from now that Find Game has nothing on LAN, which has no matchmaking: that Steam
+/// could not be reached when it was chosen (`steam`), else which menus play on LAN; again at
+/// every opening.
+#[cfg_attr(not(mw2_title_mp), allow(dead_code))]
+pub fn no_find_game(steam: bool) {
+    show(if steam { Notice::NoSteam } else { Notice::NoFindGame });
+}
+
+// The map packs MapPacks names, as the player reads them: "Stimulus, Resurgence".
+static PACKS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Shows from now that Find Game finds only players with the map packs `names` names.
+#[cfg_attr(not(mw2_title_mp), allow(dead_code))]
+pub fn map_packs(names: &[u8]) {
+    *PACKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = names.to_vec();
+    show(Notice::MapPacks);
 }
 
 // Who Invited names, as the player reads it; and how many invitations have been shown,
@@ -95,6 +123,7 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
         return false;
     };
     let newer;
+    let packs;
     let (version, title, line): (u64, &[u8], &[u8]) = match notice {
         Notice::ModsOn => (1, b"You have mods enabled.", b"Online, you only play with people who have the same mods enabled."),
         Notice::LiveOff => (2, b"Online play is off.", b"To play online, choose a network under NETWORK in the launcher."),
@@ -109,6 +138,13 @@ pub fn picture(window_height: u32, image: &mut Image) -> bool {
             b"",
             b"To join, open the guide menu: Guide button or Home key.",
         ),
+        Notice::NoFindGame => (5, b"Find Game is not available on LAN.", b"Play on LAN with Private Match or System Link."),
+        Notice::NoSteam => (6, b"Could not connect to Steam.", b"For Find Game, start Steam, then restart the game."),
+        Notice::MapPacks => {
+            packs = [b"DLC installed: ", &PACKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())[..], b"."]
+                .concat();
+            (7, &packs, b"Find Game only finds players with the same DLC.")
+        }
     };
     // A 460 by 76 sheet, under a tenth of the window's height.
     let height = 56u32.max(window_height.wrapping_mul(9) / 100) & !1;

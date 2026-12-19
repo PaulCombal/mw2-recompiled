@@ -362,6 +362,9 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
         let given = utf8(Path::new(&arguments[1]));
         mod_from = if crate::mods::is_url(&given) { given } else { utf8(&absolute(Path::new(&arguments[1]))) };
     }
+    // --add-dlc <package or zip file>: downloadable content installed (dlc.rs).
+    let add_map_pack = arguments.len() == 2 && is(0, "--add-dlc");
+    let map_pack = if add_map_pack { absolute(Path::new(&arguments[1])) } else { PathBuf::new() };
     // --browse-mods: the curated mods listed; --install-mod <name>: one of them installed.
     let browse_mods = arguments.len() == 1 && is(0, "--browse-mods");
     let install_mod = arguments.len() == 2 && is(0, "--install-mod");
@@ -392,11 +395,13 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
         && !compile
         && !add_map
         && !add_mod
+        && !add_map_pack
         && !browse_mods
         && !install_mod
         && play == Action::None;
     let mut i = 1;
-    while i < arguments.len() && !usage && play == Action::None && !add_map && !add_mod && !install_mod {
+    while i < arguments.len() && !usage && play == Action::None && !add_map && !add_mod && !add_map_pack && !install_mod
+    {
         let text = utf8(Path::new(&arguments[i]));
         if text == b"--update" && i + 1 < arguments.len() {
             i += 1;
@@ -430,6 +435,7 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
                 " --compile-shaders\n",
                 " --add-map <one of a map's files>...\n",
                 " --add-mod <a mod's zip file or its web address>\n",
+                " --add-dlc <the Xbox 360 package of a DLC, or a zip file holding it>\n",
                 " --browse-mods\n",
                 " --install-mod <a mod --browse-mods lists>\n",
                 " --play campaign|multiplayer [--device <id>]\n",
@@ -457,6 +463,20 @@ pub fn run(argc: c_int, argv: *mut *mut c_char) -> i32 {
         // which the MODS screen refuses too.
         if (add_mod || install_mod) && crate::play::game_running() {
             err(b"The game is running. Close it to add a mod.\n");
+            return 1;
+        }
+        if add_map_pack {
+            if crate::play::game_running() {
+                err(b"The game is running. Close it to add DLC.\n");
+                return 1;
+            }
+            let added = crate::dlc::add(&map_pack, &crate::setup::Progress::default());
+            let text = [&added.said[..], b"\n"].concat();
+            if added.ok {
+                out(&text);
+                return 0;
+            }
+            err(&text);
             return 1;
         }
         if add_mod {

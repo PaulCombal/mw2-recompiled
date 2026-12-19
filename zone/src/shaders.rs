@@ -229,8 +229,9 @@ impl Visitor for Lister<'_> {
 
 /// Each shader of the zone once, vertex shaders as their binding leaves them, and what
 /// became of the vertex shaders; an Error when the zone does not walk to its end, or a
-/// shader's header cannot be read.
-pub fn shaders(zone: &[u8], tables: &BindTables) -> Result<(Vec<Shader>, BindCounts)> {
+/// shader's header cannot be read. `languages` is how many its fastfile holds
+/// (fastfile::Fastfile).
+pub fn shaders(zone: &[u8], languages: u32, tables: &BindTables) -> Result<(Vec<Shader>, BindCounts)> {
     let s = crate::rules::xbox()?;
     let mut lister = Lister {
         zone,
@@ -244,7 +245,7 @@ pub fn shaders(zone: &[u8], tables: &BindTables) -> Result<(Vec<Shader>, BindCou
         declaration: None,
         slot: -1,
     };
-    Walker::new(s, zone, &mut lister).walk()?;
+    Walker::new(s, zone, &mut lister).languages(languages).walk()?;
     Ok((lister.out, lister.tally))
 }
 
