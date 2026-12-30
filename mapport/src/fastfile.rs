@@ -15,6 +15,7 @@ use std::io::Read;
 use std::path::Path;
 
 const PC_VERSION: [u8; 4] = [0x14, 0x01, 0x00, 0x00]; // 276, little-endian
+const XBOX_VERSION: [u8; 4] = [0x00, 0x00, 0x01, 0x0d]; // 269, big-endian
 const PC_HEADER: usize = 21; // magic, version, a flag byte, a timestamp
 const LARGEST_ZONE: usize = 1 << 30; // (the stock files' largest zone is a few hundred MB)
 
@@ -106,6 +107,11 @@ pub fn read_fastfile(path: &Path) -> Result<Fastfile> {
     }
     if !starts(&raw, b"IWffu100") && !starts(&raw, b"IWff0100") {
         return Err(Error::new(format!("{name} is not a fastfile of the game")));
+    }
+    // A PC file of a version from before the game's release (316 to 360): another
+    // layout, and from 319 on encrypted. Some of the maps IW4x carries are.
+    if raw.len() >= 12 && raw[8..12] != XBOX_VERSION {
+        return Err(Error::new(format!("{name} was made for another version of the game")));
     }
     if raw.len() < 0x1D {
         return Err(Error::new(format!("{name} is cut short")));

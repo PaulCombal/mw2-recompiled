@@ -2,11 +2,14 @@
 
 use crate::guest::{Memory, Register, kernel_import};
 use crate::log::{c_string, format_text, log_info, log_warn};
+#[cfg(windows)]
+use crate::runtime::guide_key;
 #[cfg(feature = "diagnostics")]
 use crate::runtime::{bridge, clock, pacing_trace, player, stutters};
 use crate::runtime::{console, friends, guide, marketplace, online, signin};
 use sdl::{Axis, Button, Pad};
 use std::ffi::CStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -270,7 +273,22 @@ pub(super) fn talk_key_held() -> bool {
 fn keyboard_buttons() -> u16 {
     let codes = KEYS.map(|(code, _)| code);
     let Some(down) = sdl::keys_down(&codes) else { return 0 };
-    KEYS.iter().zip(down).filter(|(_, down)| *down).fold(0, |buttons, ((_, bit), _)| buttons | bit)
+    let held = KEYS.iter().zip(down).filter(|(_, down)| *down).fold(0, |buttons, ((_, bit), _)| buttons | bit);
+    held | if guide_key_pressed() { signin::GUIDE } else { 0 }
+}
+
+// Whether a pad has ever reported the Guide button itself.
+static PAD_HAS_GUIDE: AtomicBool = AtomicBool::new(false);
+
+// The Guide button as the key some Windows installs make of it (guide_key.rs): held for
+// this one read. Not where the pads report the button themselves: their press comes before
+// the key's release, which would shut what the press opened.
+fn guide_key_pressed() -> bool {
+    #[cfg(windows)]
+    let pressed = guide_key::take();
+    #[cfg(not(windows))]
+    let pressed = false;
+    pressed && !PAD_HAS_GUIDE.load(Ordering::Relaxed)
 }
 
 // MW2_INPUT_SCRIPT="2.5:start,6:a" presses buttons at fixed times, so a title can be
@@ -496,7 +514,6 @@ fn player_wanted() -> bool {
 #[cfg(feature = "diagnostics")]
 fn hunt_mark(pad: Pad, buttons: &mut u16) {
     use std::sync::LazyLock;
-    use std::sync::atomic::{AtomicBool, Ordering};
     static HUNTING: LazyLock<bool> = LazyLock::new(|| crate::env::flag(c"MW2_FLASH_HUNT") || stutters::on());
     static WAS_DOWN: AtomicBool = AtomicBool::new(false);
     if !*HUNTING {
@@ -625,7 +642,11 @@ kernel_import!(XamInputGetState, |ctx, memory| {
     } else {
         0
     };
-    let guide_pressed = down(Button::GUIDE) || b & (BACK | START) == BACK | START;
+    let pad_guide = down(Button::GUIDE);
+    if pad_guide {
+        PAD_HAS_GUIDE.store(true, Ordering::Relaxed);
+    }
+    let guide_pressed = pad_guide || b & (BACK | START) == BACK | START;
     let held = b | stick | if guide_pressed { signin::GUIDE } else { 0 };
     let shopping = marketplace::input(user, held);
     let picking = friends::input(user, if shopping { 0 } else { held }) || shopping;

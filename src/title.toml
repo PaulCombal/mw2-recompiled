@@ -56,6 +56,25 @@ T_Com_PrintWarning         = "sub_8227F708"
 T_Cbuf_AddText             = "sub_82275C60"
 T_Memcard_InitializeSystem = "sub_8233D890"
 T_Image_FlushMove          = "sub_823DE738"
+T_R_DrawSurfStreams        = "sub_823E2470"   # (context, streams): src/hooks/draw_stream_resume.rs
+# the room for a custom map's assets and scripts (src/hooks/asset_room.rs). DB_InitXAssets
+# makes the free list of each asset type's pool, of T_DATA_AssetPoolSizes' count, at
+# T_DATA_AssetPools' address, both by type. Scr_CreateNodeMemory reserves what a script's
+# parse tree is built in, Hunk_UserCreate(size, name, fixed, type), and keeps it at
+# T_DATA_ScriptNodeMemory.
+T_DB_InitXAssets        = "sub_821DD608"
+T_DATA_AssetPoolSizes   = 0x82442588
+T_DATA_AssetPools       = 0x82442828
+T_Scr_CreateNodeMemory  = "sub_8229F788"
+T_Hunk_UserCreate       = "sub_822FE690"
+T_DATA_ScriptNodeMemory = 0x8338D694
+T_STR_ScriptNodeMemory  = 0x82045608
+# CG_ParseClientEffects(entries, "maps/createfx/<map>_fx.gsc") reads the file with
+# DB_ReadRawFile(name, buffer, size) into a 0x18000-byte LargeLocal and hands it to
+# CG_ParseEffectsText(entries, text).
+T_CG_ParseClientEffects  = "sub_8211BAE8"
+T_CG_ParseEffectsText    = "sub_8211B8E8"
+T_DB_ReadRawFile         = "sub_821E2B68"
 # the view's angle, and the zoom the distance culls take from it (src/hooks/field_of_view.rs)
 T_CG_ViewFov  = "sub_8215B9A8"
 T_CG_CullZoom = "sub_8215BC28"
@@ -489,6 +508,7 @@ T_CoopConnect_f       = "sub_82132A88"
 T_NET_SendMessage     = "sub_822EB3A0"   # unnamed: (address, msg), the msg's data and length sent as they are
 T_CoopConnectPacket   = "sub_823395C8"   # unnamed: (local client, address in r4 and r5, msg)
 T_Image_FlushMove          = "sub_823A52F8"
+T_R_DrawSurfStreams        = "sub_823A9030"
 T_CG_ViewFov               = "sub_8210FCD8"
 T_CG_CullZoom              = "sub_8210FF80"
 T_Dvar_RegisterInt         = "sub_822E1620"

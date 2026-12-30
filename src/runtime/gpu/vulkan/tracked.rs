@@ -252,9 +252,6 @@ pub const DEPTH_DRAWN: TrackedImage = TrackedImage::new(
     s(S::EARLY_FRAGMENT_TESTS, S::LATE_FRAGMENT_TESTS),
     a(A::DEPTH_STENCIL_ATTACHMENT_READ, A::DEPTH_STENCIL_ATTACHMENT_WRITE),
 );
-/// A multisampled depth surface fetched by the drawn depth resolve's pixel program.
-pub const DEPTH_FETCHED: TrackedImage =
-    TrackedImage::new(L::DEPTH_STENCIL_READ_ONLY_OPTIMAL, S::FRAGMENT_SHADER, A::SHADER_READ);
 /// A depth surface loaded, stored and read by a rendering instance's resolve, which runs
 /// at the colour output stage as a colour attachment read whatever it resolves.
 pub const DEPTH_RESOLVED_FROM: TrackedImage = TrackedImage::new(

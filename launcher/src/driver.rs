@@ -16,15 +16,8 @@ const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 const INTEL: u32 = 0x8086;
 
-/// The graphics card the shaders are for: its name, PCI ids and driver.
-#[derive(Clone, Default)]
-pub struct Card {
-    pub name: Vec<u8>,
-    pub vendor: u32,
-    pub pci: u32,
-    /// Its driver's VkDriverId; 0 when the device is older than Vulkan 1.2.
-    pub driver: vk::DriverId,
-}
+/// The graphics card the shaders are for, as the compile pass found it.
+pub use mw2_shaders::pass::Card;
 
 // Families whose newest Windows driver has no pipeline libraries, by vendor and PCI
 // device id range (inclusive); ranges hold no id of another family that pci.ids knows.

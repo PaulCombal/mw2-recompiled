@@ -623,6 +623,16 @@ impl DecalMerger {
                 entries.push((name_hash(&n), n, c.literal));
             }
         }
+        let have = entries.iter().map(|e| e.0).collect();
+        let mut of = vec![ground];
+        of.extend_from_slice(layers);
+        for e in p.constants_lacking(&have, plan.tpl, &of)? {
+            let name = e[4..16].split(|&b| b == 0).next().unwrap_or_default();
+            entries.push((load(&e, 4, true) as u32, text::of(name), e[16..].to_vec()));
+        }
+        if ct.is_none() {
+            ct = p.constant_table(plan.tpl)?;
+        }
         entries.sort();
         let mut constant_table = None;
         if !entries.is_empty() {
@@ -1165,7 +1175,10 @@ impl DecalMerger {
                 let mut a = load(&p[2..], 2, big) as u32;
                 if a == 0 && c as usize == n {
                     c = n2 as u32;
-                } else if a != 0xFFFF && c != 0 && (a as usize) < n && !expand[a as usize].is_empty() {
+                } else if a != 0xFFFF && c != 0 && a as usize >= n {
+                    // A brush model's own surfaces, behind the static ones.
+                    a = (a as usize - n + n2) as u32;
+                } else if a != 0xFFFF && c != 0 && !expand[a as usize].is_empty() {
                     a = expand[a as usize][0];
                 }
                 store(p, 2, u64::from(c), big);

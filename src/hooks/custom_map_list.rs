@@ -26,7 +26,7 @@
 // The side panel's picture is a material, preview_<map>, which a stock map has in
 // ui_mp.ff and a downloadable one in dlc1_ui_mp.ff or dlc2_ui_mp.ff, zones
 // Com_LoadUiFastFile loads in one DB_LoadXAssets call. A converted map comes with
-// its own, made of its loading screen: <map>_preview.ff, which that call loads too,
+// its own, made of its loading screen: <map>_preview.ff, which is loaded there too,
 // after the title's, with the same flags (a level's load frees them). A map without
 // one shows black.
 //
@@ -82,6 +82,9 @@ const VAL_STRING: u32 = 2;
 const ZONE_INFO_SIZE: u32 = 12;
 const MOST_ZONES: u32 = 32; // what the loader holds: one more stops the game
 const ZONE_NAME_SIZE: u32 = 64;
+// What one DB_LoadXAssets call takes: it copies the list, unchecked, into a queue of 8
+// (sub_821DEA60), and a ninth overwrites the loader's own data after it.
+const ZONES_A_CALL: u32 = 8;
 
 const VARIABLES: [&CStr; 3] = [c"ui_info_name", c"ui_info_desc", c"ui_info_icon"];
 
@@ -463,7 +466,7 @@ guest_hook!(T_UI_LoadArenas, |ctx, memory| {
     }
 });
 
-// The menus' zones: Com_LoadUiFastFile's one DB_LoadXAssets call gets each installed
+// The menus' zones: Com_LoadUiFastFile's one DB_LoadXAssets call, or as many as it takes, gets each installed
 // map's picture after them, while the loader has room. (The loader copies the list's
 // names, 64 bytes each, before it returns.)
 guest_hook!(T_Com_LoadUiFastFile, |ctx, memory| {
@@ -544,10 +547,19 @@ guest_hook!(T_DB_LoadXAssets, |ctx, memory| {
         return;
     }
     let result = preserving(ctx, |ctx| {
-        ctx.r1.u64 = u64::from(list.wrapping_sub(128));
-        ctx.r3.u64 = u64::from(list);
-        ctx.r4.u64 = u64::from(count.wrapping_add(n));
-        T_DB_LoadXAssets.original(ctx, memory);
+        // (A call first waits for the zones of the one before.)
+        let sync = ctx.r5.as_u64();
+        let total = count.wrapping_add(n);
+        let mut at = 0;
+        while at < total {
+            let now = (total - at).min(ZONES_A_CALL);
+            ctx.r1.u64 = u64::from(list.wrapping_sub(128));
+            ctx.r3.u64 = u64::from(list.wrapping_add(at * ZONE_INFO_SIZE));
+            ctx.r4.u64 = u64::from(now);
+            ctx.r5.u64 = sync;
+            T_DB_LoadXAssets.original(ctx, memory);
+            at += now;
+        }
         ctx.r3.as_u64()
     });
     ctx.r3.u64 = result;

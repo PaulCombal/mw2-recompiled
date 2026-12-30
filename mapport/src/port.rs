@@ -7,17 +7,18 @@ use crate::convert::map_rel;
 use crate::decals::{ground_code, layer_code};
 use crate::error::{Error, Result};
 use crate::fastfile::{Fastfile, disc_language, read_fastfile, xbox_fastfile};
-use crate::num::{load, store};
 use crate::paths::{file_name, path_of, utf8};
-use crate::porter::{Breakable, ColourSwap, Log, Porter, StockFile, Teams, port_error};
+use crate::materials::{StockMaterial, own_name, usual_constants};
+use crate::porter::{Breakable, ColourSwap, Log, Porter, StockFile, Teams, port_error, reach};
 use crate::query::{
-    asset_name, joined, lower, name as name_of, named, only_named, pool_name, rawfile_text, set_name, without_commas,
+    asset_name, deref, deref_struct, embedded, joined, lower, name as name_of, named, only_named, pool_name, rawfile_text,
+    set_name, without_commas,
 };
 use crate::reader::{self, WriteOptions};
 use crate::rules;
-use crate::teams::{arena_teams, team_maps};
+use crate::teams::{arena_teams, arena_with_teams, team_maps};
 use crate::text;
-use crate::tree::{NodeId, PakEntry, Ref, Roots, Store, Tree, for_each};
+use crate::tree::{FOLLOWING, NodeId, PakEntry, Ref, Roots, Store, Tree, for_each};
 use crate::zip::Zip;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -27,24 +28,31 @@ use std::sync::Arc;
 
 // ---- the game's pools -----------------------------------------------------------------------
 
+/// What the menus' files leave when the game unloads them for a map: an entry for each asset
+/// asked for by name while they were loaded. Their pictures: the background's alone.
+const MENUS_LEAVE: [(&str, &str); 1] = [("GfxImage", "menu_background")];
+/// Their materials: a preview for each map shown in the list, whose table has this many places
+/// (T_DATA_UI_ArenaInfos).
+const MAP_PREVIEWS: i32 = 64;
 /// How many assets of each kind the game holds at once (TU6 default_mp.xex, the table its
 /// "Exceeded limit of %d '%s' assets" check reads), shared by the map and the files loaded
-/// with it.
+/// with it. The loaded sounds and the effects are twice the title's own 1350 and
+/// 600: the runtime makes those two pools larger (src/hooks/asset_room.rs).
 const POOLS: [(&str, i32); 18] = [
     ("PhysPreset", 64),
     ("PhysCollmap", 1024),
     ("XAnimParts", 4096),
     ("XModelSurfs", 4096),
     ("XModel", 1536),
-    ("Material", 4096),
+    ("Material", 4096 - MAP_PREVIEWS),
     ("MaterialPixelShader", 8096),
     ("MaterialTechniqueSet", 768),
     ("GfxImage", 3584),
     ("snd_alias_list_t", 16000),
     ("SndCurve", 64),
-    ("LoadedSound", 1350),
+    ("LoadedSound", 2700),
     ("GfxLightDef", 32),
-    ("FxEffectDef", 600),
+    ("FxEffectDef", 1200),
     ("FxImpactTable", 4),
     ("RawFile", 1024),
     ("StringTable", 400),
@@ -57,20 +65,26 @@ pub fn pool_limit(ty: &str) -> i32 {
 }
 
 /// The names an asset list's assets take a place in the game's pools under, lower case,
-/// by type ("name" references take none).
+/// by type (a ",name" that names another file's takes none).
 pub fn pool_names(st: &mut Store, assets: &[NodeId]) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for_each(st, Roots::Entries(assets), |st, n| {
-        if !st.is_struct(Some(n)) || pool_limit(st.st(n).asset) == 0 {
-            return Ok(());
-        }
-        let name = pool_name(st, n);
-        if named(&name) && !only_named(&name) {
-            out.entry(st.st(n).asset.to_string()).or_default().insert(lower(name.as_deref().unwrap_or("")));
+        if let Some((ty, name)) = place_of(st, n).filter(|(_, name)| !name.starts_with(',')) {
+            out.entry(ty.to_string()).or_default().insert(name);
         }
         Ok(())
     })?;
     Ok(out)
+}
+
+/// The pool an asset takes a place in and its name there, lower case.
+fn place_of(st: &mut Store, n: NodeId) -> Option<(&'static str, String)> {
+    if !st.is_struct(Some(n)) || pool_limit(st.st(n).asset) == 0 {
+        return None;
+    }
+    let ty = st.st(n).asset;
+    let name = pool_name(st, n).filter(|name| !name.is_empty())?;
+    Some((ty, lower(&name)))
 }
 
 // ---- the public face ------------------------------------------------------------------------
@@ -106,6 +120,8 @@ pub struct Ported {
     /// What the conversion warns of (pictures the .iwd lacks, shader sets taken in place
     /// of others, ...), also in the log as notes.
     pub warnings: Vec<String>,
+    /// The teams the map was given, as the 360 names them.
+    pub teams: Option<Teams>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -511,6 +527,54 @@ fn entity_text(st: &mut Store, t: &Tree) -> Result<String> {
     Ok(out)
 }
 
+/// The scripts a script calls into or includes, as raw files are named: maps\mp\_x::main and
+/// #include maps\mp\_x are maps/mp/_x.gsc.
+fn scripts_named(text: &str) -> BTreeSet<String> {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\\';
+    let mut out = BTreeSet::new();
+    let mut add = |name: &str| {
+        if name.contains('\\') {
+            out.insert(format!("{}.gsc", lower(name).replace('\\', "/")));
+        }
+    };
+    for (at, _) in text.match_indices("::") {
+        let before = &text[..at];
+        let rest = before.trim_end_matches(part);
+        if rest.chars().next_back().is_none_or(|c| c.is_ascii()) {
+            add(&before[rest.len()..]);
+        }
+    }
+    for line in text.lines() {
+        if let Some(named) = line.trim_start().strip_prefix("#include") {
+            let named = named.trim_start();
+            add(&named[..named.len() - named.trim_start_matches(part).len()]);
+        }
+    }
+    out
+}
+
+/// The models an entity string's "model" keys name, in order, once each: not the brush
+/// models ("*12"), which are the map's own.
+fn entity_models(t: &[u8]) -> Vec<String> {
+    const KEY: &[u8] = b"\"model\"";
+    let mut out: Vec<String> = Vec::new();
+    let mut s = 0;
+    while let Some(k) = t[s..].windows(KEY.len()).position(|w| w == KEY) {
+        let i = skip_space(t, s + k + KEY.len());
+        s = s + k + KEY.len();
+        if i == s || !at(t, i, b'"') {
+            continue;
+        }
+        let Some(len) = t[i + 1..].iter().position(|&b| b == b'"') else { break };
+        let name = lower(&text::of(&t[i + 1..i + 1 + len]));
+        if !name.is_empty() && !name.starts_with('*') && !out.contains(&name) {
+            out.push(name);
+        }
+        s = i + 1 + len + 1;
+    }
+    out
+}
+
 fn destructible_types(st: &mut Store, pc: &Tree) -> Result<BTreeSet<String>> {
     let t = text::bytes(&entity_text(st, pc)?);
     const KEY: &[u8] = b"\"destructible_type\"";
@@ -602,9 +666,18 @@ struct StockScan {
     techsets: BTreeSet<String>,
     models: BTreeSet<String>,
     aliases: BTreeSet<String>,
+    /// The materials and the models that are entries of their own (not inside a model or
+    /// an effect), which a copy is taken from.
+    materials: BTreeSet<String>,
+    entry_models: BTreeSet<String>,
+    /// Its raw files, scripts among them.
+    rawfiles: BTreeSet<String>,
     /// The pictures it streams from the console's picture packs (a header and where its
     /// levels are, no pixels), by lower-case name.
     streamed: Vec<(String, NodeId)>,
+    /// Its materials by lower-case name, but for the merged ground's (*1n_2n), which are each
+    /// map's own.
+    drawn: BTreeMap<String, StockMaterial>,
 }
 
 /// What a stock file is looked through for, from the file as it is: its streamed pictures
@@ -675,9 +748,48 @@ fn look(st: &mut Store, z: &[u8], tree: &Tree) -> Result<Survey> {
     scan.techsets = pools.remove("MaterialTechniqueSet").unwrap_or_default();
     scan.models = pools.remove("XModel").unwrap_or_default();
     scan.aliases = pools.remove("snd_alias_list_t").unwrap_or_default();
+    for &e in &tree.assets {
+        let (ty, a) = {
+            let e = st.entry(e);
+            (e.ty.clone(), e.asset)
+        };
+        let names = match ty.as_str() {
+            "material" => &mut scan.materials,
+            "xmodel" => &mut scan.entry_models,
+            "rawfile" => &mut scan.rawfiles,
+            _ => continue,
+        };
+        if let Some(a) = a.filter(|&a| st.is_struct(Some(a)))
+            && let Some(n) = name_of(st, a).filter(|n| !n.starts_with(','))
+        {
+            names.insert(lower(&n));
+        }
+    }
     let mut seen = BTreeSet::new();
     let streamed = &mut out.streamed;
+    let drawn = &mut out.scan.drawn;
     for_each(st, Roots::Entries(&tree.assets), |st, n| {
+        if st.as_struct(Some(n)).is_some_and(|o| o.is_asset_named("Material")) {
+            let name = asset_name(st, n).unwrap_or_default();
+            let c = st.child(n, "techniqueSet");
+            if !name.is_empty()
+                && !name.starts_with([',', '*'])
+                && let Some(set) = deref_struct(st, c)?
+            {
+                let set = without_commas(&asset_name(st, set).unwrap_or_default());
+                let info = st.sub(n, "info")?;
+                let sort = st.int(info, "sortKey")?;
+                let c = st.child(n, "constantTable");
+                let mut constants = BTreeMap::new();
+                if let Some(table) = deref(st, c)?.filter(|&t| st.is_leaf(Some(t))) {
+                    for entry in st.leaf(table).raw.chunks_exact(32) {
+                        constants.insert(entry[4..16].try_into().unwrap(), entry[16..].try_into().unwrap());
+                    }
+                }
+                drawn.insert(lower(&name), StockMaterial { set, sort, constants });
+            }
+            return Ok(());
+        }
         if !st.as_struct(Some(n)).is_some_and(|o| o.is_asset_named("GfxImage"))
             || st.int(n, "streaming")? != 1
             || st.ptr(n, "pixels")? != 0
@@ -796,6 +908,9 @@ struct MapPort {
     by_name: BTreeMap<String, PathBuf>,
     iwd: Option<PathBuf>,
     game_iwds: Vec<Rc<Zip>>,
+    /// The assets beside the map that the conversion takes nothing from: patch_mp's, those the
+    /// menus leave behind, and the map's loading screen's.
+    beside: Names,
     /// The PC files' trees, the stock files kept and what the conversion makes.
     st: Store,
     loaded: BTreeMap<PathBuf, Rc<StockFile>>,
@@ -819,6 +934,7 @@ impl MapPort {
             by_name,
             iwd: None,
             game_iwds,
+            beside: BTreeMap::new(),
             st: Store::new(),
             loaded: BTreeMap::new(),
             scans: BTreeMap::new(),
@@ -965,11 +1081,14 @@ impl MapPort {
             }
             Ok(())
         })?;
+        let names: BTreeSet<String> = names.iter().map(|n| own_name(n)).collect();
         let mut want = names.clone();
         for n in &names {
-            // (PC-only "high" shadow sets)
-            if let Some(at) = n.find("_hsm_") {
-                want.insert(format!("{}_sm_{}", &n[..at], &n[at + 5..]));
+            // The 360's unlit sets end "_lin", and say how they blend, where CoD4's do not.
+            if let Some(kind) = n.strip_suffix("_unlit").or_else(|| n.strip_suffix("_unlit_nofog")) {
+                want.extend(["replace", "blend", "add"].map(|blend| format!("{kind}_unlit_{blend}_lin")));
+            } else if n.contains("_unlit_") {
+                want.insert(format!("{n}_lin"));
             }
         }
         let mut grounds = BTreeSet::new();
@@ -1192,6 +1311,147 @@ impl MapPort {
         Ok(plan)
     }
 
+    /// What every stock map given carries that neither the map nor the always-loaded files
+    /// have: the sounds and menu pictures each map's own zone holds for the game's code and
+    /// scripts (rockets exploding and footsteps on each surface, the physics props' knocks,
+    /// the awards at a match's end). The template map, read already, has them all.
+    fn carried(&mut self, pc: &Tree, refs: &[PathBuf], stock: &[PathBuf]) -> Result<(Vec<String>, Vec<String>)> {
+        let mut out = Vec::new();
+        for (kind, of) in [
+            ("snd_alias_list_t", (|s: &StockScan| &s.aliases) as fn(&StockScan) -> &BTreeSet<String>),
+            ("Material", |s: &StockScan| &s.materials),
+        ] {
+            let have = self.resident_names(pc, refs, kind, of)?;
+            let mut every: Option<BTreeSet<String>> = None;
+            for p in stock {
+                let these = of(self.scan(p)?);
+                every = Some(match every {
+                    None => these.clone(),
+                    Some(e) => e.intersection(these).cloned().collect(),
+                });
+            }
+            out.push(every.unwrap_or_default().into_iter().filter(|n| !have.contains(n)).collect::<Vec<_>>());
+        }
+        let materials = out.pop().unwrap_or_default();
+        let aliases = out.pop().unwrap_or_default();
+        Ok((aliases, materials))
+    }
+
+    /// The models the map needs that stock maps carry for it and it lacks, from the first
+    /// stock file with each (one read already first): the ghillie suits of the environment
+    /// its .arena names (maps/mp/gametypes/_teams.gsc's setGhillieModels and the character
+    /// scripts in common_mp), and the models its entities name.
+    fn carried_models(
+        &mut self,
+        pc: &Tree,
+        refs: &[PathBuf],
+        stock: &[PathBuf],
+        arena: &Option<PathBuf>,
+        breakables: &[Breakable],
+    ) -> Result<Vec<Breakable>> {
+        let mut have = self.resident_names(pc, refs, "XModel", |s| &s.models)?;
+        have.extend(breakables.iter().map(|b| b.need.clone()));
+        let mut want: Vec<String> = Vec::new();
+        if let Some(arena) = arena
+            && arena.exists()
+            && let Some((_, env)) =
+                arena_pairs(&text::bytes(&read_text(arena))).into_iter().find(|(k, _)| k == "environment")
+        {
+            let env = lower(&env);
+            for m in ["mp_body_ally_sniper_ghillie", "head_allies_sniper_ghillie", "viewhands_ghillie"] {
+                want.push(format!("{m}_{env}"));
+            }
+            for m in ["mp_body_op_sniper_ghillie", "head_op_sniper_ghillie"] {
+                want.push(format!("{m}_{env}"));
+            }
+        }
+        want.extend(entity_models(&text::bytes(&entity_text(&mut self.st, pc)?)));
+        let mut order: Vec<PathBuf> = stock.iter().filter(|p| refs.contains(p)).cloned().collect();
+        order.extend(stock.iter().filter(|p| !refs.contains(p)).cloned());
+        let mut plan = Vec::new();
+        let mut none = Vec::new();
+        for m in want {
+            if !have.insert(m.clone()) {
+                continue;
+            }
+            match self.first_having(&order, |s| s.entry_models.contains(&m))? {
+                Some(p) => plan.push(Breakable { need: m.clone(), src: m, path: p, swap: None }),
+                None => none.push(m),
+            }
+        }
+        if !plan.is_empty() {
+            let files: BTreeSet<String> = plan.iter().map(|b| file_name(&b.path)).collect();
+            let files: Vec<String> = files.into_iter().collect();
+            let names: Vec<String> = plan.iter().map(|b| b.need.clone()).collect();
+            self.say(&format!(
+                "  models the map needs that stock maps carry: {} from {} ({})",
+                plan.len(),
+                joined(&files, usize::MAX, ""),
+                joined(&names, usize::MAX, "")
+            ))?;
+        }
+        if !none.is_empty() {
+            self.say(&format!("  note: no stock map has {}, which the map names", joined(&none, 6, " ...")))?;
+        }
+        Ok(plan)
+    }
+
+    /// The scripts the map's name that neither it nor the always-loaded files have, and those
+    /// they name in turn, with the first stock file that has each (one already read first):
+    /// IW4x's maps leave some to its own files. The game stops a map one of whose scripts it
+    /// can't find.
+    fn carried_scripts(
+        &mut self,
+        pc: &Tree,
+        refs: &[PathBuf],
+        donors: &BTreeSet<PathBuf>,
+        stock: &[PathBuf],
+    ) -> Result<Vec<(String, PathBuf)>> {
+        let mut known = BTreeSet::new();
+        let mut want = BTreeSet::new();
+        for (ty, a) in entry_assets(&self.st, pc) {
+            let name = lower(&name_of(&mut self.st, a).unwrap_or_default());
+            if ty != "rawfile" || !name.ends_with(".gsc") {
+                continue;
+            }
+            want.extend(scripts_named(&rawfile_text(&mut self.st, a)?));
+            known.insert(name);
+        }
+        let mut order: Vec<PathBuf> = stock.iter().filter(|p| refs.contains(p)).cloned().collect();
+        order.extend(stock.iter().filter(|p| !refs.contains(p)).cloned());
+        let mut donors = donors.clone();
+        let mut plan = Vec::new();
+        while let Some(script) = want.pop_first() {
+            if !known.insert(script.clone()) {
+                continue;
+            }
+            let mut loaded = false;
+            for p in refs.iter().filter(|p| is_resident(&base_of(p))) {
+                loaded |= self.scan(p)?.rawfiles.contains(&script);
+            }
+            if loaded {
+                continue;
+            }
+            let Some(p) = self.first_having(&order, |s| s.rawfiles.contains(&script))? else { continue };
+            if !refs.contains(&p) {
+                donors.insert(p.clone());
+            }
+            let file = self.read(&p, &donors)?;
+            for (ty, a) in entry_assets(&self.st, &file.tree) {
+                if ty == "rawfile" && lower(&name_of(&mut self.st, a).unwrap_or_default()) == script {
+                    want.extend(scripts_named(&rawfile_text(&mut self.st, a)?));
+                }
+            }
+            plan.push((script, p));
+        }
+        plan.sort();
+        if !plan.is_empty() {
+            let names: Vec<String> = plan.iter().map(|(n, p)| format!("{n} from {}", file_name(p))).collect();
+            self.say(&format!("  scripts the map leaves to the game's files: {}", joined(&names, usize::MAX, "")))?;
+        }
+        Ok(plan)
+    }
+
     fn port(&mut self, mut c: Conversion) -> Result<()> {
         let ff = read_fastfile(&c.pc)?;
         if !ff.pc {
@@ -1220,6 +1480,8 @@ impl MapPort {
         }
         let mut breakables = Vec::new();
         let mut sounds = Vec::new();
+        let mut carried = (Vec::new(), Vec::new());
+        let mut scripts = Vec::new();
         if !c.fx.is_empty() {
             breakables = self.destructible_donors(&pc, &refs, &c.fx, &c.donors)?;
             let extra: BTreeSet<PathBuf> =
@@ -1228,6 +1490,16 @@ impl MapPort {
             sounds = self.destructible_sound_donors(&pc, &refs, &c.fx, &c.donors)?;
             let extra: BTreeSet<PathBuf> =
                 sounds.iter().filter(|(_, p)| !refs.contains(p)).map(|(_, p)| p.clone()).collect();
+            add(&mut refs, &mut c.donors, extra.into_iter().collect());
+            let models = self.carried_models(&pc, &refs, &c.fx, &c.arena, &breakables)?;
+            let extra: BTreeSet<PathBuf> =
+                models.iter().filter(|b| !refs.contains(&b.path)).map(|b| b.path.clone()).collect();
+            add(&mut refs, &mut c.donors, extra.into_iter().collect());
+            breakables.extend(models);
+            carried = self.carried(&pc, &refs, &c.fx)?;
+            scripts = self.carried_scripts(&pc, &refs, &c.donors, &c.fx)?;
+            let extra: BTreeSet<PathBuf> =
+                scripts.iter().filter(|(_, p)| !refs.contains(p)).map(|(_, p)| p.clone()).collect();
             add(&mut refs, &mut c.donors, extra.into_iter().collect());
         }
         let mut files = Vec::new();
@@ -1243,28 +1515,45 @@ impl MapPort {
         let mut streamed_from = refs.clone();
         streamed_from.extend(outside(&refs, &c.fx));
         let mut streamed = Vec::new();
+        let mut drawn = BTreeMap::new();
         for p in &streamed_from {
-            streamed.extend(self.scan(p)?.streamed.iter().cloned());
+            let scan = self.scan(p)?;
+            streamed.extend(scan.streamed.iter().cloned());
+            for (name, how) in &scan.drawn {
+                drawn.entry(name.clone()).or_insert_with(|| how.clone());
+            }
         }
         let log = self.log.clone();
         let mut porter =
             Porter::new(&mut self.st, &mut pc, files.clone(), iwds, &self.game_iwds, log.clone(), c.texture_budget)?;
         porter.breakables = breakables;
+        porter.stock_usual = usual_constants(&drawn);
+        porter.stock_drawn = drawn;
+        porter.carried_scripts = scripts;
         for (n, _) in &sounds {
             porter.destructible_aliases.push(n.clone());
         }
+        (porter.carried_aliases, porter.carried_materials) = carried;
         for (name, image) in streamed {
             porter.know_streamed(name, image);
         }
         porter.convert()?;
+        let mut teams = None;
         if !porter.map_name.is_empty() {
-            porter.add_teams(&map_teams(&c.arena, &c.teams))?;
+            teams = Some(porter.add_teams(&map_teams(&c.arena, &c.teams))?);
         }
         drop_pc_tables(porter.st, porter.root, &log)?;
-        check_pools(&mut porter, &files, &log)?;
+        fit_pictures(&mut porter, &files, &self.beside)?;
+        let own = check_pools(&mut porter, &files, &self.beside, &log)?;
         let warnings = std::mem::take(&mut porter.warnings);
         drop(porter);
         self.write(&pc, &c.out)?;
+        if c.preview.is_some() {
+            for (ty, names) in own {
+                self.beside.entry(ty).or_default().extend(names);
+            }
+        }
+        self.ported.teams = teams.or(self.ported.teams.take());
         for note in warnings {
             if !self.ported.warnings.contains(&note) {
                 self.ported.warnings.push(note);
@@ -1295,17 +1584,15 @@ impl MapPort {
         let rel = move |r: &Ref| map_rel(r, x);
         let options = WriteOptions { map_rel: Some(&rel), dedupe: true, keep_bytes: false };
         let w = reader::write_tree(&mut self.st, t, x, reader::xbox(), &options, None)?;
-        let mut zone = w.zone;
-        reserve_callback_block(&mut self.st, &mut zone, t)?;
         // No conversion starts without this stock file (run).
         let language = self.by_name.get("code_post_gfx_mp.ff").map_or(1, |stock| disc_language(stock));
-        let file = xbox_fastfile(&zone, &pak_table(&mut self.st, w.written)?, language);
+        let file = xbox_fastfile(&w.zone, &pak_table(&mut self.st, w.written)?, language);
         let parent = to.parent().unwrap_or(Path::new(""));
         std::fs::create_dir_all(parent).map_err(|e| fs_error("cannot create directories", &e, &[parent]))?;
         let part = with_suffix(to, ".part");
         std::fs::write(&part, &file).map_err(|_| Error::new(format!("cannot write {}", utf8(&part))))?;
         std::fs::rename(&part, to).map_err(|e| fs_error("cannot rename", &e, &[&part, to]))?;
-        self.say(&format!("wrote {} ({} bytes of zone)", file_name(to), zone.len()))?;
+        self.say(&format!("wrote {} ({} bytes of zone)", file_name(to), w.zone.len()))?;
         if w.deduped != 0 {
             self.say(&format!(
                 "  {} places point at an asset written earlier instead of holding a copy of it",
@@ -1353,6 +1640,13 @@ impl MapPort {
         self.iwd = map.iwd.clone();
         std::fs::create_dir_all(out_dir).map_err(|e| fs_error("cannot create directories", &e, &[out_dir]))?;
         let cpg_file = self.read(&cpg, &BTreeSet::new())?;
+        if let Some(patch) = stock(&self.by_name, "patch_mp.ff") {
+            let patch = self.read(&patch, &BTreeSet::new())?;
+            add_places(&mut self.st, &patch.tree, &mut self.beside)?;
+        }
+        for (ty, name) in MENUS_LEAVE {
+            self.beside.entry(ty.to_string()).or_default().insert(name.to_string());
+        }
         let common = stock(&self.by_name, "common_mp.ff");
         if common.is_none() {
             self.say(
@@ -1440,6 +1734,16 @@ impl MapPort {
             texture_budget: TEXTURE_BUDGET_MB,
             preview: None,
         })?;
+        // The .arena to install with it: the map's own, naming the teams it has now.
+        if let Some(arena) = &map.arena
+            && let Some(teams) = &self.ported.teams
+            && let Ok(text) = std::fs::read(arena)
+        {
+            let to = out_dir.join(path_of(&format!("{name}.arena")));
+            std::fs::write(&to, arena_with_teams(&text, &name, teams))
+                .map_err(|_| Error::new(format!("cannot write {}", utf8(&to))))?;
+            self.ported.written.push(to);
+        }
         Ok(self.ported)
     }
 }
@@ -1467,43 +1771,141 @@ fn drop_pc_tables(st: &mut Store, t: &mut Tree, log: &Log) -> Result<()> {
     Ok(())
 }
 
+/// Assets' names by kind, lower case.
+type Names = BTreeMap<String, BTreeSet<String>>;
+
+/// The assets that count against the game's room, by kind: those of the files loaded
+/// alongside, the map's own, and how many of the map's are copies of the former. One a file
+/// only names (",name") is a place too: where nothing loaded has it, as the menus' materials
+/// patch_mp names while a map plays, the game gives that name its default asset.
+struct PoolUse {
+    have: BTreeMap<String, BTreeSet<String>>,
+    own: BTreeMap<String, BTreeSet<String>>,
+    copies: BTreeMap<String, i32>,
+}
+
+impl PoolUse {
+    fn count(&self, ty: &str) -> i32 {
+        let none = BTreeSet::new();
+        let (own, have) = (self.own.get(ty).unwrap_or(&none), self.have.get(ty).unwrap_or(&none));
+        own.union(have).count() as i32 + self.copies.get(ty).copied().unwrap_or(0)
+    }
+}
+
+// Adds the places the assets of a loaded file take, by the names they have or are only named by.
+fn add_places(st: &mut Store, tree: &Tree, to: &mut Names) -> Result<()> {
+    for_each(st, Roots::Entries(&tree.assets), |st, n| {
+        if let Some((ty, name)) = place_of(st, n) {
+            to.entry(ty.to_string()).or_default().insert(without_commas(&name));
+        }
+        Ok(())
+    })
+}
+
+fn pool_use(porter: &mut Porter, refs: &[Rc<StockFile>], beside: &Names) -> Result<PoolUse> {
+    let mut have = beside.clone();
+    for f in refs {
+        if f.resident {
+            add_places(porter.st, &f.tree, &mut have)?;
+        }
+    }
+    // What only pointers hold too: the pictures of the walls the decals are merged into.
+    let roots = porter.root.assets.iter().map(|&e| porter.st.entry(e).asset).collect();
+    let mut own: Names = BTreeMap::new();
+    let mut copies: BTreeMap<String, i32> = BTreeMap::new();
+    for n in reach(porter.st, roots)? {
+        let Some((ty, name)) = place_of(porter.st, n) else { continue };
+        if !name.starts_with(',') && have.get(ty).is_some_and(|h| h.contains(&name)) {
+            *copies.entry(ty.to_string()).or_insert(0) += 1;
+        }
+        own.entry(ty.to_string()).or_default().insert(without_commas(&name));
+    }
+    Ok(PoolUse { have, own, copies })
+}
+
+/// Past the game's room for pictures, the map's smallest relief and shine maps, as many as
+/// are too many, give way to the flat ones the game has: on the smallest pictures, those of
+/// small things, it shows least. Only pictures that are nothing else to the materials; one
+/// something else holds too keeps its place, and the next smallest goes as well.
+fn fit_pictures(porter: &mut Porter, refs: &[Rc<StockFile>], beside: &Names) -> Result<()> {
+    const RELIEF: i64 = 5;
+    const SHINE: i64 = 8;
+    let used = pool_use(porter, refs, beside)?;
+    let mut excess = used.count("GfxImage") - pool_limit("GfxImage");
+    if excess <= 0 {
+        return Ok(());
+    }
+    // Each picture's places in the materials, and what it is there.
+    let mut places: BTreeMap<String, (BTreeSet<i64>, i64, Vec<NodeId>)> = BTreeMap::new();
+    let roots = porter.root.assets.iter().map(|&e| porter.st.entry(e).asset).collect();
+    for n in reach(porter.st, roots)? {
+        let st = &mut *porter.st;
+        if !st.as_struct(Some(n)).is_some_and(|s| s.ty.name() == "MaterialTextureDef") {
+            continue;
+        }
+        let semantic = st.int(n, "semantic")?;
+        let Some(u) = embedded(st, n, "u") else { continue };
+        let c = st.child(u, "image");
+        let Some(image) = deref_struct(st, c)? else { continue };
+        let name = pool_name(st, image);
+        if !named(&name) || only_named(&name) {
+            continue;
+        }
+        // (One streamed from the picture packs has its size in its streams.)
+        let mut size = st.int(image, "width")? * st.int(image, "height")?;
+        for k in 0..4 {
+            let stream = st.sub_at(image, "streams", k)?;
+            size = size.max(st.int(stream, "width")? * st.int(stream, "height")?);
+        }
+        let place = places.entry(lower(name.as_deref().unwrap_or(""))).or_default();
+        place.0.insert(semantic);
+        place.1 = size;
+        place.2.push(u);
+    }
+    let have = used.have.get("GfxImage");
+    let mut flat: Vec<(i64, String, i64, Vec<NodeId>)> = places
+        .into_iter()
+        .filter(|(name, _)| !have.is_some_and(|h| h.contains(name)))
+        .filter_map(|(name, (semantics, size, at))| match semantics.into_iter().collect::<Vec<_>>()[..] {
+            [semantic @ (RELIEF | SHINE)] => Some((size, name, semantic, at)),
+            _ => None,
+        })
+        .collect();
+    flat.sort();
+    let (mut gone, mut largest) = (0, 0);
+    let mut flat = flat.into_iter();
+    while excess > 0 {
+        let next: Vec<_> = flat.by_ref().take(excess as usize).collect();
+        if next.is_empty() {
+            return Ok(()); // (check_pools refuses the map)
+        }
+        for (size, _, semantic, at) in next {
+            (gone, largest) = (gone + 1, size);
+            for u in at {
+                let stand_in = if semantic == RELIEF { "$identitynormalmap" } else { "$black" };
+                let made = porter.reference("GfxImage", stand_in)?;
+                porter.st.set_child(u, "image", Some(made));
+                porter.st.set_ptr(u, "image", FOLLOWING)?;
+            }
+        }
+        excess = pool_use(porter, refs, beside)?.count("GfxImage") - pool_limit("GfxImage");
+    }
+    porter.say(&format!(
+        "  {gone} of its smallest relief and shine maps (up to {largest} pixels) made flat: more pictures than the \
+         game has room for"
+    ))
+}
+
 /// Stops when the map and the files loaded with it hold more assets of a kind than the
 /// game has room for; warns when it is close. Each full copy of an asset those files have
 /// takes a place of its own.
-fn check_pools(porter: &mut Porter, refs: &[Rc<StockFile>], log: &Log) -> Result<()> {
-    let mut have: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for f in refs {
-        if f.resident || f.base == "patch_mp" {
-            for (ty, names) in pool_names(porter.st, &f.tree.assets)? {
-                have.entry(ty).or_default().extend(names);
-            }
-        }
-    }
-    let assets = porter.root.assets.clone();
-    let mut copies: BTreeMap<String, i32> = BTreeMap::new();
-    for_each(&mut *porter.st, Roots::Entries(&assets), |st, n| {
-        if !st.is_struct(Some(n)) || pool_limit(st.st(n).asset) == 0 {
-            return Ok(());
-        }
-        let ty = st.st(n).asset;
-        let name = pool_name(st, n);
-        if named(&name)
-            && !only_named(&name)
-            && have.get(ty).is_some_and(|h| h.contains(&lower(name.as_deref().unwrap_or(""))))
-        {
-            *copies.entry(ty.to_string()).or_insert(0) += 1;
-        }
-        Ok(())
-    })?;
+fn check_pools(porter: &mut Porter, refs: &[Rc<StockFile>], beside: &Names, log: &Log) -> Result<Names> {
+    let pools = pool_use(porter, refs, beside)?;
     let mut used: Vec<(f64, String)> = Vec::new();
     let mut over = Vec::new();
-    for (ty, names) in pool_names(porter.st, &assets)? {
-        let mut all = names;
-        if let Some(h) = have.get(&ty) {
-            all.extend(h.iter().cloned());
-        }
-        let n = all.len() as i32 + copies.get(&ty).copied().unwrap_or(0);
-        let limit = pool_limit(&ty);
+    for ty in pools.own.keys() {
+        let n = pools.count(ty);
+        let limit = pool_limit(ty);
         used.push((f64::from(n) / f64::from(limit), format!("{ty} {n}/{limit}")));
         if n > limit {
             over.push(format!("{ty}: {n} of {limit}"));
@@ -1523,35 +1925,7 @@ fn check_pools(porter: &mut Porter, refs: &[Rc<StockFile>], log: &Log) -> Result
             joined(&over, usize::MAX, "")
         )));
     }
-    Ok(())
-}
-
-/// The 360 game fills block 5 (callback) at load time: a bump allocator there takes, for
-/// every material, 4 bytes per texture, 4 per model surface and 16 per some other assets.
-/// The file carries no data for it, so a PC file converts to size 0 and the game writes
-/// through a null pointer. Stock files reserve 1-72 KB.
-fn reserve_callback_block(st: &mut Store, zone: &mut [u8], t: &Tree) -> Result<()> {
-    let mut need: u64 = 0;
-    for_each(st, Roots::Entries(&t.assets), |st, n| {
-        let Some(o) = st.as_struct(Some(n)).filter(|o| o.is_asset()) else { return Ok(()) };
-        let material = o.is_asset_named("Material");
-        let model = o.is_asset_named("XModel");
-        need = need.wrapping_add(16);
-        if material {
-            need = need.wrapping_add(4u64.wrapping_mul(st.int(n, "textureCount")?.max(0) as u64));
-        } else if model {
-            need = need.wrapping_add(4u64.wrapping_mul(st.int(n, "numsurfs")?.max(0) as u64));
-        }
-        Ok(())
-    })?;
-    // Other load-time allocations can land here too, so at least what a stock map
-    // reserves.
-    need = (need.wrapping_mul(2).wrapping_add(4096).wrapping_add(0xFFF) & !0xFFF).max(0x10000);
-    let word = zone.get_mut(28..32).ok_or_else(|| Error::new("a zone without its header"))?;
-    if load(word, 4, true) < need {
-        store(word, 4, need, true);
-    }
-    Ok(())
+    Ok(pools.own)
 }
 
 /// The stock pictures copied in whose pixels live in the disc's picture packs: the
@@ -1615,4 +1989,22 @@ fn preview(st: &mut Store, t: &mut Tree, map: &str) -> Result<bool> {
         t.assets.push(e);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_of_an_entity_string() {
+        let t = b"{\n\"classname\" \"script_model\"\n\"model\" \"Com_Plasticcase_Green_Big_US_Dirt\"\n}\n{\n\"model\" \"*12\"\n}\n{\n\"model\" \"com_plasticcase_green_big_us_dirt\"\n\"model\" \"foliage_tree\"\n}";
+        assert_eq!(entity_models(t), ["com_plasticcase_green_big_us_dirt", "foliage_tree"]);
+    }
+
+    #[test]
+    fn scripts_called_and_included() {
+        let t = "#include maps\\mp\\_Utility;\n// «maps\\mp\\_quoted::main» é::x\nmain() {\n maps\\mp\\_a::main(); self thread local::f();\n}";
+        let want = ["maps/mp/_a.gsc", "maps/mp/_utility.gsc"];
+        assert_eq!(scripts_named(t).into_iter().collect::<Vec<_>>(), want);
+    }
 }

@@ -19,50 +19,62 @@ use std::ffi::c_void;
 /// marker, and the launcher's last look at the newest release (update.rs).
 pub const CACHE_FOLDER: &str = "cache";
 
-// Up to v0.9.6 the pipeline caches and markers were in shaders/. A copy updated from one
-// keeps them: each scale's cache and marker are moved to cache/ together, unless cache/
-// has either of them already (a marker describes its own cache only), and shaders/ goes
-// once empty. Only these files move, never the folder: a development run works in the
-// source tree, where shaders/ is this crate.
-const FORMER: [[&str; 2]; 2] = [["pipelines.bin", "compiled.txt"], ["pipelines-scaled.bin", "compiled-scaled.txt"]];
-
-/// Moves what an older release left in shaders/ to cache/, once a run, in the folder the
-/// run works in: cache_file and marker::marker_file do it before naming a file.
-pub fn move_former_cache() {
-    static MOVED: std::sync::Once = std::sync::Once::new();
-    MOVED.call_once(|| {
-        let former = std::path::Path::new("shaders");
-        let cache = std::path::Path::new(CACHE_FOLDER);
-        let mut moved = false;
-        for pair in FORMER {
-            if pair.iter().any(|name| cache.join(name).exists()) || !pair.iter().any(|name| former.join(name).is_file()) {
-                continue;
-            }
-            let _ = std::fs::create_dir_all(cache);
-            for name in pair {
-                if former.join(name).is_file() {
-                    moved |= std::fs::rename(former.join(name), cache.join(name)).is_ok();
-                }
-            }
-        }
-        if moved {
-            // Not removed when anything else is in it.
-            let _ = std::fs::remove_dir(former);
-        }
-    });
+/// Which of the two games a cache and its marker are for. Each has its own: a driver may
+/// find a shader only for the program that had it compiled (AMD's on Windows names the
+/// executable in what it looks a shader up by), and each game draws with its own share of
+/// the shaders.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Title {
+    Campaign,
+    Multiplayer,
 }
 
-/// Where a player's copy keeps the pipeline cache the launcher fills (CACHE_FOLDER): one
-/// for each way the shaders are translated (`scaled`, as build takes it), so that a
-/// player who goes back to a resolution finds its cache still there.
-pub fn cache_file(scaled: bool) -> &'static str {
-    move_former_cache();
-    if scaled { "cache/pipelines-scaled.bin" } else { "cache/pipelines.bin" }
+impl Title {
+    pub const BOTH: [Title; 2] = [Title::Campaign, Title::Multiplayer];
+
+    pub fn other(self) -> Title {
+        match self {
+            Title::Campaign => Title::Multiplayer,
+            Title::Multiplayer => Title::Campaign,
+        }
+    }
+}
+
+// The caches and markers of older releases, one pair a scale for both games: in shaders/
+// up to v0.9.6, then in cache/.
+const FORMER: [&str; 4] = ["pipelines.bin", "compiled.txt", "pipelines-scaled.bin", "compiled-scaled.txt"];
+
+/// Removes what older releases left, which no program reads any more. Only these files,
+/// never the folder with anything else in it: a development run works in the source
+/// tree, where shaders/ is this crate.
+pub fn remove_former_caches() {
+    let former = std::path::Path::new("shaders");
+    let mut removed = false;
+    for name in FORMER {
+        removed |= std::fs::remove_file(former.join(name)).is_ok();
+        let _ = std::fs::remove_file(std::path::Path::new(CACHE_FOLDER).join(name));
+    }
+    if removed {
+        // Not removed when anything else is in it.
+        let _ = std::fs::remove_dir(former);
+    }
+}
+
+/// Where a player's copy keeps the pipeline cache the compile pass fills (CACHE_FOLDER):
+/// one a game, for each way the shaders are translated (`scaled`, as build takes it), so
+/// that a player who goes back to a resolution finds its cache still there.
+pub fn cache_file(title: Title, scaled: bool) -> &'static str {
+    match (title, scaled) {
+        (Title::Campaign, false) => "cache/pipelines-sp.bin",
+        (Title::Campaign, true) => "cache/pipelines-sp-scaled.bin",
+        (Title::Multiplayer, false) => "cache/pipelines-mp.bin",
+        (Title::Multiplayer, true) => "cache/pipelines-mp-scaled.bin",
+    }
 }
 
 /// What this build's shaders come out as: a SHA-256 build.rs takes of the sources that
-/// decide it -- the translator, this file, the pipeline layout, the launcher's reader of
-/// the game's shaders. Another build's cache holds other shaders.
+/// decide it -- the translator, this file, the pipeline layout, the compile pass and the
+/// reader of the game's shaders. Another build's cache holds other shaders.
 pub const BUILD_ID: &str = env!("MW2_SHADER_BUILD");
 
 fn has(

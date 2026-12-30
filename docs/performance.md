@@ -179,7 +179,7 @@ move a GPU-bound player.
 | Fetch block as one span of pairs | +1.4% consumer instructions | 78% of blocks span pairs 25–95: the same bytes |
 | Cached texture handle | −1.3% instructions, nothing measurable | The handle is 0.7% of the consumer |
 | Depth sampled in place instead of resolved | At most −0.26 ms GPU at 1080p, and the sampled usage costs 0.1–0.2 ms back | Both sun-shadow cascades share one EDRAM rectangle resolved to different rows; MSAA needs a multisample image kind and ~160 MB |
-| Stencil resolved with depth | +0.2–0.3 ms a frame at 1080p | The stencil is attached again unresolved where the driver allows |
+| Multisampled depth copied by a draw that fetches the first sample | −0.3 ms a frame at 1080p against the resolve of depth and stencil (0.76 against 1.04 ms, S.S.D.D., integrated graphics; frame rate +1.3%) | AMD's Windows driver fetches wrong depth from a large 2x image ([rendering.md](rendering.md#multisampling)) |
 | The EDRAM depth clear's images in one barrier without keeping their contents (from `UNDEFINED`) | The clears 0.38 → 0.65 ms a frame at 1080p | Slower than a barrier each |
 | The EDRAM depth clear's whole images cleared over only the rows EDRAM holds | Less to clear where a clear writes every byte | RADV loses its fast clear on a part of the image: the clears 0.16 → 1.65 ms a frame at 720p |
 | Prefetching the command stream 256 bytes ahead | No gain | Decoder loads hit L1 96% of the time |

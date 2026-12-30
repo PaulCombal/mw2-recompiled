@@ -37,6 +37,9 @@ pub mod frame_rate;
 pub mod friends;
 #[deny(unsafe_code)]
 pub mod guide;
+mod compile_shaders;
+#[cfg(windows)]
+mod guide_key;
 #[deny(unsafe_code)]
 pub mod install;
 #[deny(unsafe_code)]

@@ -11,9 +11,9 @@ use crate::num::{load, store};
 use crate::ordered::AssetKey;
 use crate::paths::file_name;
 use crate::porter::{MissingImage, Porter, port_error};
-use crate::query::{asset_name, embedded, lower, name as name_of};
+use crate::query::{asset_name, deref_struct, embedded, lower, name as name_of};
 use crate::tree::{FOLLOWING, NodeId, Ty};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// A 16x16 DXT1 picture of one block repeated.
 fn plain(colour: u16, indexes: u32) -> Vec<Mip> {
@@ -160,15 +160,16 @@ impl Porter<'_> {
         st.set_ptr(made, "pixels", FOLLOWING)?;
         st.set_ptr(made, "name", FOLLOWING)?;
         st.bytes_mut(made, "streams")?.fill(0);
-        for k in ["mapType", "semantic", "category"] {
+        for k in ["semantic", "category"] {
             if st.has(d, k) {
                 let v = st.int(d, k)?;
                 st.set(made, k, v)?;
             }
         }
-        if cube {
-            st.set(made, "mapType", 5)?;
-        }
+        // What was made here, not what the PC picture says: some maps leave its type 0,
+        // and the 360 game places the further levels of any type but flat (3) as a cube's,
+        // six times too far, in another picture's memory.
+        st.set(made, "mapType", if cube { 5 } else { 3 })?;
         let byte = Ty::named(self.x, "unsigned char").ok_or_else(|| Error::new("the rules have no unsigned char"))?;
         let name = st.child(d, "name");
         let count = pixels.len() as i64;
@@ -202,7 +203,53 @@ impl Porter<'_> {
         self.build_image(d, Gpu::Dxt1, 16, 16, &[plain(0xF81F, 0)], false, None)?;
         self.st.set(d, "category", 3)?;
         self.done.insert(d);
+        self.magenta_images.insert(d);
         Ok(d)
+    }
+
+    /// The magenta stand-ins material `d` reads where its stock template, a material of
+    /// the same shader set, reads a cube map become cubes: the shader samples that picture
+    /// as one (a sky's), and a flat picture read as a cube draws garbage. The PC material's
+    /// picture can't tell: it calls a sky picture flat.
+    pub(crate) fn cube_stand_ins(&mut self, d: NodeId, tpl: NodeId) -> Result<()> {
+        // (texture name hash -> its picture's map type, in the template)
+        let mut theirs: HashMap<i64, i64> = HashMap::new();
+        for t in self.textures_of(tpl)? {
+            if let (Some(hash), Some(image)) = t {
+                theirs.insert(hash, self.st.int(image, "mapType")?);
+            }
+        }
+        for t in self.textures_of(d)? {
+            let (Some(hash), Some(image)) = t else { continue };
+            if theirs.get(&hash) == Some(&5) && self.magenta_images.remove(&image) {
+                let faces: Vec<Vec<Mip>> = (0..6).map(|_| plain(0xF81F, 0)).collect();
+                self.build_image(image, Gpu::Dxt1, 16, 16, &faces, true, None)?;
+                self.st.set(image, "category", 3)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each texture of material `d`: its name hash and its picture, when it has them.
+    fn textures_of(&mut self, d: NodeId) -> Result<Vec<(Option<i64>, Option<NodeId>)>> {
+        let table = self.st.child(d, "textureTable");
+        let items = self.st.as_array(table).map(|a| a.items.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        for t in items.into_iter().flatten() {
+            if !self.st.is_struct(Some(t)) {
+                continue;
+            }
+            let hash = self.st.int(t, "nameHash").ok();
+            let image = match embedded(self.st, t, "u") {
+                Some(u) => {
+                    let c = self.st.child(u, "image");
+                    deref_struct(self.st, c)?.filter(|&i| self.st.has(i, "mapType"))
+                }
+                None => None,
+            };
+            out.push((hash, image));
+        }
+        Ok(out)
     }
 
     /// A small picture alpha tested away entirely.

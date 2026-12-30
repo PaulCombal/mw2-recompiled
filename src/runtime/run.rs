@@ -9,7 +9,7 @@ use crate::guest::{Register, blank_context, load_float_mode};
 use crate::log::{log_error, log_info, log_warn};
 use crate::runtime::bridge::run as renderer;
 use crate::runtime::install::{self, spawn::c_path};
-use crate::runtime::{crash, guest_memory, kernel, online, platform, report, settings};
+use crate::runtime::{compile_shaders, crash, guest_memory, kernel, online, platform, report, settings};
 use crate::title::{T_ENTRY_POINT, TITLE_NAME};
 use ppc_rt::{PPC_CODE_BASE, PPC_CODE_SIZE, PPC_IMAGE_BASE, PPC_IMAGE_SIZE};
 use std::ffi::CStr;
@@ -186,6 +186,10 @@ fn send_log_to_file() {
 /// The run, from the command line (src/main.rs): the exit code, when the run ends by
 /// returning rather than by request_exit.
 pub fn run(arguments: &[&CStr]) -> i32 {
+    // Started by the launcher to compile the game's shaders, and nothing else.
+    if compile_shaders::asked(arguments) {
+        return compile_shaders::run(arguments);
+    }
     let argc = arguments.len() as i32;
     platform::initialise();
 
@@ -219,9 +223,9 @@ pub fn run(arguments: &[&CStr]) -> i32 {
     let (image, game_root): (Vec<u8>, PathBuf) = if player_start {
         let mut code = 0;
         let Some(image) = install::prepare(&mut code) else { return code };
-        // The launcher compiles every shader of the game into this cache before the
-        // game first runs (its compile pass), and the game draws only with that done for
-        // the device it draws on.
+        // The launcher has this program compile every shader of the game into this cache
+        // before the game first runs (compile_shaders.rs), and the game draws only with
+        // that done for the device it draws on.
         let game_root = PathBuf::from("game");
         renderer::use_compiled_shaders(&game_root);
         (image, game_root)
@@ -257,9 +261,9 @@ pub fn run(arguments: &[&CStr]) -> i32 {
     crate::runtime::player::start_recording();
     kernel::initialise(&c_path(&game_root));
     renderer::gpu_initialise();
-    // The device is known now, and nothing of the title has run: the launcher compiles
-    // the shaders for it and starts the game again. Ended at once, without writing this
-    // run's pipeline cache over the one the launcher is about to make.
+    // The device is known now, and nothing of the title has run: the launcher has the
+    // shaders compiled for it and starts the game again. Ended at once, without writing this
+    // run's pipeline cache over the one about to be made.
     if player_start {
         let (compiled, why, device) = renderer::compiled_shaders();
         if !compiled && install::compile_shaders(&crate::log::c_string(device), &crate::log::c_string(why)) {

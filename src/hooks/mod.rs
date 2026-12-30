@@ -5,6 +5,8 @@
 // Nor can it call the guest inside a Once or a LazyLock: skipped, it stays in
 // progress, and the next thread to reach it waits for ever.
 
+#[cfg(all(T_DB_InitXAssets, T_Scr_CreateNodeMemory, T_Hunk_UserCreate, T_CG_ParseClientEffects))]
+mod asset_room;
 #[cfg(T_CL_RunActiveAction)]
 mod active_action_exec;
 #[cfg(all(T_CL_PacketEvent, T_CL_ConnectionlessPacket, T_NET_CompareAdr))]
@@ -47,6 +49,8 @@ mod custom_map_list;
 mod d3d_hooks;
 #[cfg(T_CL_DisconnectReason)]
 mod disconnect_reason_format;
+#[cfg(T_R_DrawSurfStreams)]
+mod draw_stream_resume;
 mod engine_log;
 #[cfg(all(T_CG_ViewFov, T_CG_CullZoom))]
 mod field_of_view;

@@ -587,8 +587,71 @@ pub enum Added {
     NotAll,
 }
 
-/// Adds the maps among `files`: each .arena with its two fastfiles, and an .iwd; a file
-/// chosen brings its map's others from its folder (they share the map's name). Fastfiles
+// The names the games give the maps whose files are named otherwise.
+const MAP_NAMES: [(&str, &str); 26] = [
+    ("ad_bo2frost", "Frost"),
+    ("alpha", "Lockdown"),
+    ("bloc", "Bloc"),
+    ("bo2plaza", "Plaza"),
+    ("box_hjacked", "Hijacked"),
+    ("bravo", "Mission"),
+    ("c4s_minecraft", "Minecraft"),
+    ("carentan", "Chinatown"),
+    ("cargoship", "Wet Work"),
+    ("citystreets", "District"),
+    ("convoy", "Ambush"),
+    ("crash_snow", "Winter Crash"),
+    ("cross_fire", "Crossfire"),
+    ("crossfire", "Crossfire"),
+    ("csgo_monastery", "Monastery"),
+    ("dust2", "Dust 2"),
+    ("farm", "Downpour"),
+    ("firingrange", "Firing Range"),
+    ("killhouse", "Killhouse"),
+    ("nuked", "Nuketown"),
+    ("paris", "Resistance"),
+    ("plaza2", "Arkaden"),
+    ("shipment_long", "Long Shipment"),
+    ("rust_long", "Long Rust"),
+    ("seatown_snow", "Seatown Winter"),
+    ("toujane_v2", "Toujane"),
+];
+
+// The .arena of map `name` that came without one: its name as the menus show it, and the
+// teams the converter gives a map that names none (mapport's map_teams).
+fn arena_for(name: &[u8]) -> Vec<u8> {
+    let own = name.strip_prefix(b"mp_").unwrap_or(name);
+    let shown = match MAP_NAMES.iter().find(|(map, _)| map.as_bytes() == own) {
+        Some((_, shown)) => shown.as_bytes().to_vec(),
+        // broken_bridge: Broken Bridge
+        None => own
+            .split(|&c| c == b'_')
+            .filter(|word| !word.is_empty())
+            .map(|word| [&word[..1].to_ascii_uppercase(), &word[1..]].concat())
+            .collect::<Vec<_>>()
+            .join(&b' '),
+    };
+    let mut out = b"{\n".to_vec();
+    for (key, value) in [
+        ("map", name),
+        ("longname", &shown),
+        ("gametype", b"dm war sab sab2 dom sd sd2 hc thc ctf koth dd oneflag gtnw"),
+        ("description", b""),
+        ("mapimage", &[b"preview_", name].concat()),
+        ("mapoverlay", b"compass_overlay_map_blank"),
+        ("allieschar", b"us_army"),
+        ("axischar", b"opforce_composite"),
+        ("environment", b"urban"),
+    ] {
+        out.extend([b"\t", key.as_bytes(), b" \"", value, b"\"\n"].concat());
+    }
+    out.extend_from_slice(b"}\n");
+    out
+}
+
+/// Adds the maps among `files`: each <map>.ff with its <map>_load.ff, an .arena (made here
+/// when there is none) and an .iwd; a file chosen brings its map's others from its folder
+/// (they share the map's name). Fastfiles
 /// of the 360 are copied as they are; the PC game's are converted for the 360 first, with
 /// the .iwd's pictures, which takes a while: `progress` follows it and its cancel stops
 /// it; `pc_game` is the PC game's folder (pc_game()) or empty; a build that installs no
@@ -603,17 +666,43 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
         by_name.insert(lower(&file_name(&file)), file);
     }
     let find = |name: &[u8]| by_name.get(&lower(name)).cloned();
-    let arenas: Vec<PathBuf> =
+    let mut arenas: Vec<PathBuf> =
         by_name.iter().filter(|(name, _)| name.ends_with(b".arena")).map(|(_, f)| f.clone()).collect();
-    if arenas.is_empty() {
-        *said = b"No <map>.arena was found with the files chosen: a map is its <map>.ff, <map>_load.ff, <map>.arena and <map>.iwd, in one folder, as they came with it.".to_vec();
+    let _ = fs::create_dir_all(store());
+    // A PC map that came without its .arena, as the ones IW4x's server hands out do, gets
+    // one. One for the 360 has its teams in its file, which only its maker's .arena names.
+    let made_arenas = store().join(".arenas");
+    let mut without = Vec::new();
+    for (name, ff) in by_name.iter().filter_map(|(n, f)| Some((n.strip_suffix(b".ff")?, f))) {
+        let has = |ending: &[u8]| by_name.contains_key(&[name, ending].concat());
+        if has(b"_load.ff") && !has(b".arena") {
+            if !pc_fastfile(ff) {
+                // (a PC map of another version of the game is no 360 map either: its own reason)
+                let why = console_fastfile(ff).err().unwrap_or_else(|| {
+                    b"it is a map for the Xbox 360 without its .arena, which names its teams: choose the one that came with it."
+                        .to_vec()
+                });
+                without.push((name.to_vec(), why));
+                continue;
+            }
+            let file = named(&made_arenas, name, ".arena");
+            if fs::create_dir_all(&made_arenas).is_ok() && fs::write(&file, arena_for(name)).is_ok() {
+                arenas.push(file);
+            }
+        }
+    }
+    if arenas.is_empty() && without.is_empty() {
+        *said = b"No map was found with the files chosen: a map is its <map>.ff and <map>_load.ff, and often a <map>.iwd and a <map>.arena, in one folder, as they came with it.".to_vec();
         return Added::NotAll;
     }
-    let _ = fs::create_dir_all(store());
     let mut installed = list();
     let (mut added, mut waiting, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, why) in &without {
+        failed.extend([&b"\n"[..], name, b": ", why].concat());
+    }
     let mut notes: Vec<Vec<u8>> = Vec::new();
     let mut stopped = false;
+    let stock: BTreeSet<Vec<u8>> = stock_files().iter().map(|f| lower(&file_name(f))).collect();
     let several = arenas.len() > 1;
     let prefix = |name: &[u8]| if several { [name, b": "].concat() } else { Vec::new() };
     for arena_file in &arenas {
@@ -632,8 +721,12 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
         let mut why: Vec<u8> = Vec::new();
         // (an empty one: the map has none)
         let mut from: [PathBuf; 4] = Default::default();
+        from[2] = arena_file.clone();
         let work = store().join(".converting");
         match (&ff, &load) {
+            _ if stock.contains(&lower(&[&name[..], b".ff"].concat())) => {
+                why = b"the game has a map of that name, whose files it would replace.".to_vec();
+            }
             (Some(ff), Some(load)) if pc_fastfile(ff) || pc_fastfile(load) => {
                 // Made for the PC game: converted for the 360 first.
                 if !pc_fastfile(ff) || !pc_fastfile(load) {
@@ -652,6 +745,11 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
                             let s = stem(ff);
                             from[0] = named(&work, &s, ".ff");
                             from[1] = named(&work, &s, "_load.ff");
+                            // (the map's, naming the teams it was given)
+                            let arena = named(&work, &s, ".arena");
+                            if is_file(&arena) {
+                                from[2] = arena;
+                            }
                             let preview = named(&work, &s, PREVIEW);
                             if is_file(&preview) {
                                 from[3] = preview;
@@ -683,7 +781,7 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
                 Err(w) => why = w,
             },
             _ => {
-                why = [&b"its "[..], &name, if ff.is_none() { b".ff" } else { b"_load.ff" }, b" isn't beside its .arena."]
+                why = [&b"its "[..], &name, if ff.is_none() { b".ff" } else { b"_load.ff" }, b" isn't beside its other files."]
                     .concat()
             }
         }
@@ -696,8 +794,6 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
             }
             continue;
         }
-        from[2] = arena_file.clone();
-
         // In the game while there is room; a map added again stays where it was.
         let in_game_now = match installed.iter().find(|m| m.name == name) {
             Some(was) => was.in_game,
@@ -716,9 +812,20 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
             }
             // (what was there is replaced, a link too, not written through)
             let _ = fs::remove_file(&to);
-            if let Err(e) = fs::copy(&from[i], &to) {
+            match fs::copy(&from[i], &to) {
+                Ok(_) => {}
                 // Without its menu picture the map still plays.
-                if *suffix != PREVIEW {
+                Err(_) if *suffix == PREVIEW => {}
+                Err(e) => {
+                    // What is there of the map goes, with what an earlier copy of it left:
+                    // a .ff without the rest in the game's folder would be taken for one
+                    // of the game's own.
+                    for (i, suffix) in SUFFIXES.iter().enumerate() {
+                        let file = named(&folder, &name, suffix);
+                        if from[i].as_os_str().is_empty() || !equivalent(&from[i], &file) {
+                            let _ = fs::remove_file(&file);
+                        }
+                    }
                     copy_error = Some(e);
                     break;
                 }
@@ -749,6 +856,7 @@ pub fn add(chosen: &[PathBuf], said: &mut Vec<u8>, progress: Option<&Progress>, 
         into.extend(shown);
         installed = list();
     }
+    let _ = fs::remove_dir_all(&made_arenas);
     said.clear();
     if !added.is_empty() {
         said.extend([&b"Added, and in the game: "[..], &added, b"."].concat());

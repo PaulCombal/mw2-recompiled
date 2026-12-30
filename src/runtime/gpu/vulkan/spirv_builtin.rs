@@ -1,5 +1,5 @@
-// The renderer's own shaders, which no title gives it: the drawn depth resolve's two
-// and the display table's, written with the translator's writer (shaders/src/shader/
+// The renderer's own shaders, which no title gives it: the display table's and the
+// draw checks', written with the translator's writer (shaders/src/shader/
 // spirv.rs). The builder methods only these use are the Builtin trait here, outside the
 // shaders crate the shader build id hashes, so a change to a built-in shader recompiles
 // no title shader.
@@ -15,10 +15,8 @@ const MODEL_VERTEX: u32 = 0;
 const MODEL_FRAGMENT: u32 = 4;
 const MODEL_GL_COMPUTE: u32 = 5;
 const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
-const MODE_DEPTH_REPLACING: u32 = 12;
 const MODE_LOCAL_SIZE: u32 = 17;
 const OP_IMAGE_FETCH: u32 = 95;
-const IMAGE_OPERANDS_SAMPLE: u32 = 0x40;
 const IMAGE_OPERANDS_LOD: u32 = 0x2;
 const OP_IMAGE_QUERY_SIZE: u32 = 104;
 const IMAGE_FORMAT_RGBA8: u32 = 4;
@@ -82,73 +80,6 @@ impl Builtin for Module {
         emit(&mut self.declarations, op::TYPE_IMAGE, &[id, sampled_type, dim, 0, 0, 0, 2, format]);
         id
     }
-}
-
-/// A triangle over the viewport: (-1,-1), (3,-1), (-1,3).
-pub fn cover_vertex_shader() -> Vec<u32> {
-    let mut m = Module::new();
-    let i32_ = m.int(true);
-    let f32_ = m.float();
-    let f4 = m.float4();
-    let index = m.global(storage::INPUT, i32_);
-    emit(&mut m.decorations, op::DECORATE, &[index, decoration::BUILT_IN, built_in::VERTEX_INDEX]);
-    let position = m.global(storage::OUTPUT, f4);
-    emit(&mut m.decorations, op::DECORATE, &[position, decoration::BUILT_IN, built_in::POSITION]);
-    m.main_function(MODEL_VERTEX, &[index, position]);
-    let i = m.result(op::LOAD, i32_, &[index]);
-    let one = m.constant_s(1);
-    let doubled = m.result(op::SHIFT_LEFT_LOGICAL, i32_, &[i, one]);
-    let two = m.constant_s(2);
-    let masked = m.result(op::BITWISE_AND, i32_, &[doubled, two]);
-    let x = m.result(op::CONVERT_S_TO_F, f32_, &[masked]);
-    let two = m.constant_s(2);
-    let masked = m.result(op::BITWISE_AND, i32_, &[i, two]);
-    let y = m.result(op::CONVERT_S_TO_F, f32_, &[masked]);
-    let clip = |m: &mut Module, v: Id| {
-        let two = m.constant_f(2.0);
-        let times = m.result(op::F_MUL, f32_, &[v, two]);
-        let one = m.constant_f(1.0);
-        m.result(op::F_SUB, f32_, &[times, one])
-    };
-    let cx = clip(&mut m, x);
-    let cy = clip(&mut m, y);
-    let zero = m.constant_f(0.0);
-    let one = m.constant_f(1.0);
-    let at = m.result(op::COMPOSITE_CONSTRUCT, f4, &[cx, cy, zero, one]);
-    emit(&mut m.code, op::STORE, &[position, at]);
-    m.end_function()
-}
-
-/// depth = texelFetch(surface, ivec2(gl_FragCoord.xy), 0).r. The same words for every
-/// depth format: the pipeline is per format.
-pub fn fetch_depth_shader() -> Vec<u32> {
-    let mut m = Module::new();
-    let f32_ = m.float();
-    let f2 = m.float2();
-    let f4 = m.float4();
-    let i2 = m.int_vector(2);
-    // Sampled type, 2D, not depth, not arrayed, multisampled, sampled, no format.
-    let image = m.allocate();
-    emit(&mut m.declarations, op::TYPE_IMAGE, &[image, f32_, 1, 0, 0, 1, 1, 0]);
-    let surface = m.global(storage::UNIFORM_CONSTANT, image);
-    emit(&mut m.decorations, op::DECORATE, &[surface, decoration::DESCRIPTOR_SET, 0]);
-    emit(&mut m.decorations, op::DECORATE, &[surface, decoration::BINDING, 0]);
-    let frag_coord = m.global(storage::INPUT, f4);
-    emit(&mut m.decorations, op::DECORATE, &[frag_coord, decoration::BUILT_IN, built_in::FRAG_COORD]);
-    let frag_depth = m.global(storage::OUTPUT, f32_);
-    emit(&mut m.decorations, op::DECORATE, &[frag_depth, decoration::BUILT_IN, built_in::FRAG_DEPTH]);
-    let main = m.main_function(MODEL_FRAGMENT, &[frag_coord, frag_depth]);
-    emit(&mut m.execution_modes, op::EXECUTION_MODE, &[main, MODE_ORIGIN_UPPER_LEFT]);
-    emit(&mut m.execution_modes, op::EXECUTION_MODE, &[main, MODE_DEPTH_REPLACING]);
-    let coord = m.result(op::LOAD, f4, &[frag_coord]);
-    let xy = m.result(op::VECTOR_SHUFFLE, f2, &[coord, coord, 0, 1]);
-    let texel = m.result(op::CONVERT_F_TO_S, i2, &[xy]);
-    let loaded = m.result(op::LOAD, image, &[surface]);
-    let zero = m.constant_s(0);
-    let fetched = m.result(OP_IMAGE_FETCH, f4, &[loaded, texel, IMAGE_OPERANDS_SAMPLE, zero]);
-    let depth = m.result(op::COMPOSITE_EXTRACT, f32_, &[fetched, 0]);
-    emit(&mut m.code, op::STORE, &[frag_depth, depth]);
-    m.end_function()
 }
 
 /// c = imageLoad(frame, id.xy); each channel indexes the table; store back.

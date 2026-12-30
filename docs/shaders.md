@@ -10,7 +10,7 @@ translation.
 | Piece | Where |
 |---|---|
 | Microcode field layouts | `shaders/src/shader/ucode.rs` |
-| Translator | `shaders/src/shader/translator*.rs`, which the game and the launcher's compile pass build shaders with (`shaders/src/shader_build.rs`) |
+| Translator | `shaders/src/shader/translator*.rs`, which the game and the compile pass build shaders with (`shaders/src/shader_build.rs`) |
 | SPIR-V binary writer | `shaders/src/shader/spirv.rs` (what the translator uses) |
 | Resource interface | `shaders/src/shader/bindings.rs` |
 | The SPIR-V run against Xenia's results | `shaders/evaluate.py`: small programs translated (`shaders/evaluate_dump.rs`) and run by an interpreter (the clamped ops at their edges, what a switched-off instruction leaves, arena reads past the buffer's end) |
@@ -20,16 +20,16 @@ translation.
 
 ## One translator
 
-The game and the launcher's compile pass translate with the same crate,
-`mw2-shaders`: the launcher's pipeline cache holds exactly the modules the game
+The game and the compile pass translate with the same crate,
+`mw2-shaders`: the pipeline cache that pass fills holds exactly the modules the game
 makes, because both make them with the same code.
 
 Every `*.rs` under `shaders/src/` -- the translator in `shader/`, the pipeline
 layout and a shader's build beside it -- is in the shader build's hash, beside
-the launcher's compile pass and zone reader ([building.md](building.md)), so a
+the compile pass and zone reader ([building.md](building.md)), so a
 change there makes a player's copy compile its shaders again. Files a `*.rs` includes are not
 hashed. SPIR-V builder methods that only the built-in shaders use (the
-backdrop, the display table, the drawn resolve) live in the game, outside the
+backdrop, the display table) live in the game, outside the
 crate (`src/runtime/gpu/vulkan/spirv_builtin.rs`), so that adding one leaves
 the hash as it is.
 

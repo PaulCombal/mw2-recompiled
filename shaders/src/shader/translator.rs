@@ -10,7 +10,7 @@
 //
 // Every id is allocated in a fixed order, one `let` per argument where a call
 // makes several: the words of a module are its ids, and the pipeline cache the
-// launcher fills holds those exact words.
+// compile pass fills holds those exact words.
 
 use super::bindings;
 use super::spirv::{self, Id, Module, decoration, op, storage};

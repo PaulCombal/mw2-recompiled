@@ -284,7 +284,7 @@ unsafe fn create_device_in(
         extensions.push(ash::khr::image_format_list::NAME.as_ptr());
     }
     // The driver's word on whether a shader came out of the pipeline cache: the bug
-    // report counts the ones the launcher's compile pass had not put there.
+    // report counts the ones the compile pass had not put there.
     g.creation_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
     if g.creation_feedback {
         extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr());
@@ -668,7 +668,9 @@ fn create_set_layouts(g: &mut State, device: &ash::Device) -> bool {
 // MW2_PIPELINE_CACHE=<file> in place of the one the game always keeps. Without a file
 // the cache still works, just only within one run.
 fn cache_path() -> Option<CString> {
-    if let Some(asked) = text(c"MW2_PIPELINE_CACHE") {
+    if !NAMED_ONLY.load(Ordering::Relaxed)
+        && let Some(asked) = text(c"MW2_PIPELINE_CACHE")
+    {
         return Some(asked.to_owned());
     }
     let path = lock(&CACHE_PATH);
@@ -739,9 +741,18 @@ fn save_cache(g: &State, device: &ash::Device) {
     }
 }
 
+// Set by ignore_cache_switch.
+static NAMED_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// From here on the cache is set_cache_path's file whatever MW2_PIPELINE_CACHE says: the
+/// compile pass fills the one its marker describes.
+pub fn ignore_cache_switch() {
+    NAMED_ONLY.store(true, Ordering::Relaxed);
+}
+
 /// The file the pipeline cache is read from at initialise (or reopen_cache) and written
-/// back to at shutdown (MW2_PIPELINE_CACHE overrides it). The launcher fills it with every
-/// shader of the game. None for no file.
+/// back to at shutdown (MW2_PIPELINE_CACHE overrides it). The compile pass fills
+/// it with every shader of the game. None for no file.
 pub fn set_cache_path(path: Option<&[u8]>) {
     *lock(&CACHE_PATH) = path.unwrap_or_default().to_vec();
 }
@@ -759,6 +770,18 @@ pub fn reopen_cache() {
     }
     g.cache_loaded = false;
     create_cache(&mut g, &device);
+}
+
+/// The cache written to the file set_cache_path names, and made again from it, as the
+/// next run will have it: what a look at whether the driver finds its shaders there
+/// starts with. Nothing made with the cache is alive (the caller's).
+pub fn save_and_reopen_cache() {
+    {
+        let g = write();
+        let Some(device) = g.device_fn.clone() else { return };
+        save_cache(&g, &device);
+    }
+    reopen_cache();
 }
 
 /// Whether initialise or reopen_cache found a cache there the driver took.

@@ -384,8 +384,8 @@ pub mod run {
         crate::runtime::gpu::vulkan::presenter::show_window();
     }
 
-    /// A player's start: the pipeline cache the launcher compiled into, and what it says
-    /// it compiled, read from the game folder once the renderer has settled the scale,
+    /// A player's start: the pipeline cache the compile pass filled, and what its marker
+    /// says it holds, read from the game folder once the renderer has settled the scale,
     /// which picks the file.
     pub fn use_compiled_shaders(game_folder: &Path) {
         crate::runtime::gpu::vulkan::renderer::check_compiled_shaders(game_folder);

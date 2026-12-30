@@ -151,6 +151,11 @@ split screen, and when a controller nobody is signed in at chooses SYSTEM
 LINK. The Guide button at the second to fourth controllers opens it too, as on
 the console, or Back and Start together where the system keeps that button.
 
+Some Windows installs report the Xbox button to neither interface SDL reads the
+pads through, but as a key, virtual key 07; the game's window hears its release
+as raw input (`src/runtime/guide_key.rs`) and takes it as the first controller's
+Guide button, unless a pad has reported the button itself.
+
 At the first controller the Guide button (or the keyboard's Home) opens the
 guide (`src/runtime/guide.rs`): the player's name, the time, what the title says they are
 doing, the network and the friends on it, then Resume, Invite friends and Quit

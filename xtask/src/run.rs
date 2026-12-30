@@ -39,13 +39,15 @@ another executable than the scenario's build. Logs go to diagnosis/.
   flash-hunt [--magenta] [--no-frames] [--frames 40] [--map mp_afghan] [--no-shadow]
         play and press Y on the pad (or F7) at each flash; docs/switches.md has the
         switches; the report goes to diagnosis/hunt/<date-time>/report.txt
-  map-port-check <PC maps folder> [out] [PC game folder]
+  map-port-check <PC maps folder> <stock folder> [out] [PC game folder]
         the map converter (cargo build --release -p mw2-mapport) on its four test maps,
         each byte for byte against its reference conversion. The maps folder holds
-        <map>/<map>.ff for mp_toujane_v2, mp_dome, mp_box_hjacked and mp_dust2; the
-        references and the stock zones they were made against are in diagnosis/mapport
-        (not in git): oracle-seed1/, or oracle-game/ when a PC game folder is given. out
-        defaults to /tmp/map-port-check
+        <map>/<map>.ff for mp_toujane_v2, mp_dome, mp_box_hjacked and mp_dust2. The
+        stock folder holds the game's files the conversions take from, and the
+        references: reference/<map>/, or reference-game/<map>/ when a PC game folder
+        is given, the converter's own output when it was last changed on purpose (a
+        change meant to alter the files is checked by hand, then out is copied over
+        them). out defaults to /tmp/map-port-check
 ";
 
 pub fn main(args: Vec<String>) -> ExitCode {
@@ -780,16 +782,18 @@ fn flash_hunt(args: &[String]) -> Result<u8> {
 }
 
 fn map_port_check(args: &[String]) -> Result<u8> {
-    let (maps, out, game) = match args {
-        [maps] => (maps, "/tmp/map-port-check", None),
-        [maps, out] => (maps, out.as_str(), None),
-        [maps, out, game] => (maps, out.as_str(), Some(game)),
+    let (maps, stock, out, game) = match args {
+        [maps, stock] => (maps, stock, "/tmp/map-port-check", None),
+        [maps, stock, out] => (maps, stock, out.as_str(), None),
+        [maps, stock, out, game] => (maps, stock, out.as_str(), Some(game)),
         _ => return Err(USAGE.to_string()),
     };
-    if !Path::new(maps).is_dir() {
-        return Err(format!("{maps}: not a folder\n\n{USAGE}"));
+    for folder in [maps, stock] {
+        if !Path::new(folder).is_dir() {
+            return Err(format!("{folder}: not a folder\n\n{USAGE}"));
+        }
     }
-    let reference = if game.is_some() { "diagnosis/mapport/oracle-game" } else { "diagnosis/mapport/oracle-seed1" };
+    let reference = format!("{stock}/{}", if game.is_some() { "reference-game" } else { "reference" });
     if let Some(parent) = Path::new(out).parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -798,7 +802,7 @@ fn map_port_check(args: &[String]) -> Result<u8> {
         let log = format!("{out}-{map}.log");
         let file = fs::File::create(&log).map_err(|e| format!("{log}: {e}"))?;
         scoped("12G", "target/release/map-port")
-            .args(["port", &format!("{maps}/{map}/{map}.ff"), &format!("{out}/{map}"), "diagnosis/mapport"])
+            .args(["port", &format!("{maps}/{map}/{map}.ff"), &format!("{out}/{map}"), stock])
             .args(game)
             .stdout(file.try_clone().map_err(|e| e.to_string())?)
             .stderr(file)

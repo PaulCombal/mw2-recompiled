@@ -440,6 +440,7 @@ impl Porter<'_> {
 
     pub(crate) fn post_gfx_world(&mut self, d: NodeId) -> Result<()> {
         self.merge_decals(d)?;
+        self.lightmaps_in_range(d)?;
         self.order_surfaces(d)?;
         self.relay_surfaces(d)?;
         self.compact_vertices(d)?;
@@ -592,6 +593,48 @@ impl Porter<'_> {
         Ok(out)
     }
 
+    /// A surface drawn without a lightmap has a number past the list's end (31), and the game
+    /// looks the list up by it unchecked for a lit shader set: the texture's description is
+    /// then whatever follows. A set that is lit where the PC's was not (the one that hides a
+    /// tool or HDR portal surface, or the plain lit one) gets the first lightmap;
+    /// a map with none is refused.
+    fn lightmaps_in_range(&mut self, world: NodeId) -> Result<()> {
+        let draw = self.st.sub(world, "draw")?;
+        let lightmaps = self.st.int(draw, "lightmapCount")?;
+        let dpvs = self.st.sub(world, "dpvs")?;
+        let Some(surfs) = array_of(self.st, self.st.child(dpvs, "surfaces")) else { return Ok(()) };
+        let mut changed = 0;
+        for s in self.st.array(surfs).items.clone().into_iter().flatten() {
+            if !self.st.is_struct(Some(s)) {
+                continue;
+            }
+            // Bytes: the lightmap, the reflection probe, the light, the flags.
+            let laf = self.st.sub(s, "laf")?;
+            if self.st.data(laf).first().is_none_or(|&l| i64::from(l) < lightmaps) {
+                continue;
+            }
+            let Some(m) = deref_struct(self.st, self.st.child(s, "material"))? else { continue };
+            let Some(ts) = deref_struct(self.st, self.st.child(m, "techniqueSet"))? else { continue };
+            // The lit world sets, which read it; a sky's or water's do not.
+            let set = asset_name(self.st, ts).unwrap_or_default();
+            if without_commas(&set).starts_with("wc_l_") {
+                if lightmaps == 0 {
+                    return Err(Error::port(
+                        "the map has lit surfaces but no lightmaps: it was built without its lighting",
+                    ));
+                }
+                self.st.data_mut(laf)[0] = 0;
+                changed += 1;
+            }
+        }
+        if changed != 0 {
+            self.say(&format!(
+                "  {changed} surfaces without a lightmap given the first, their shader set reading one"
+            ))?;
+        }
+        Ok(())
+    }
+
     /// The static surfaces in the 360 tools' order (solid, sort key below 6; then decals and
     /// see-through; then shadow casters; each group keeping its order) and the ranges to
     /// match. Every per-surface array moves with them and every surface number is
@@ -732,6 +775,8 @@ impl Porter<'_> {
                 }
                 let Some(u) = u else { continue };
                 if let Some(img) = deref_struct(self.st, self.st.child(u, "image"))? {
+                    // (one that only pointers hold is not converted yet: its asset was left out)
+                    self.convert_asset(img)?;
                     w = self.st.int(img, "width")?;
                     for k in 0..4 {
                         let s = self.st.sub_at(img, "streams", k)?;

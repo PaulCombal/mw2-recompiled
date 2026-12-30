@@ -281,13 +281,6 @@ impl Vk {
     /// # Safety
     /// The module's contract.
     #[inline]
-    pub unsafe fn free_descriptor_sets(&self, pool: vk::DescriptorPool, sets: &[vk::DescriptorSet]) -> vk::Result {
-        traced!(self, before: lines::free_descriptor_sets(pool, sets), (self.d().free_descriptor_sets)(self.handle(), pool, len(sets.len()), sets.as_ptr()))
-    }
-
-    /// # Safety
-    /// The module's contract.
-    #[inline]
     pub unsafe fn update_descriptor_sets(&self, writes: &[vk::WriteDescriptorSet], copies: &[vk::CopyDescriptorSet]) {
         traced!(self, before: lines::update_descriptor_sets(writes, len(copies.len())), (self.d().update_descriptor_sets)(self.handle(), len(writes.len()), writes.as_ptr(), len(copies.len()), copies.as_ptr()))
     }
@@ -1324,18 +1317,6 @@ mod lines {
         // SAFETY: the chain of a valid structure.
         unsafe { l.next(i.p_next) };
         result(&mut l, r);
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub fn free_descriptor_sets(p: vk::DescriptorPool, sets: &[vk::DescriptorSet]) {
-        let mut l = Line::new("FreeDescriptorSets");
-        l.h("pool", Kind::DescriptorPool, p.as_raw());
-        // SAFETY: a slice.
-        unsafe { l.hs("sets", Kind::Set, sets.as_ptr(), sets.len() as u32) };
-        for set in sets {
-            l.forget(Kind::Set, set.as_raw());
-        }
     }
 
     #[cold]

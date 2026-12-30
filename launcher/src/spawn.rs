@@ -58,9 +58,8 @@ pub fn thread<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> s
 
 /// How the launcher's threads are made: on Linux with glibc's default stack, which
 /// RLIMIT_STACK sets (8 MiB as a rule), where Rust's default is 2 MiB -- the map converter
-/// the jobs call needs it, and the shader compile pass's threads translate on it; on
-/// Windows with Rust's.
-pub fn thread_builder() -> std::thread::Builder {
+/// the jobs call needs it; on Windows with Rust's.
+fn thread_builder() -> std::thread::Builder {
     let builder = std::thread::Builder::new();
     match default_stack() {
         Some(size) => builder.stack_size(size),

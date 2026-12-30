@@ -1,10 +1,9 @@
 // The shader build id (src/shader_build.rs's BUILD_ID): a SHA-256 of the sources that
 // decide what a compiled shader is -- this crate's (the translator, the pipeline layout,
-// a shader's library) and the launcher's compile pass with its reader of which shaders
-// the game has (launcher/src/precompile.rs, zone/src/ and the definitions it reads,
-// zone/defs/). The launcher's compile pass fills the pipeline cache for one of these,
-// and a player's copy compiles again when it changes. The game and the launcher both
-// take it from here.
+// a shader's library) and the compile pass with its reader of which shaders the game has
+// (src/runtime/compile_shaders.rs, zone/src/ and the definitions it reads, zone/defs/). The compile pass
+// fills the pipeline cache for one of these, and a player's copy compiles again when it
+// changes. The game takes it from here.
 
 use std::collections::BTreeSet;
 use std::env;
@@ -49,10 +48,7 @@ fn definition_files(root: &Path, folder: &str, inputs: &mut BTreeSet<String>) {
 }
 
 fn shader_build(root: &Path) -> String {
-    // The compile pass by name: its folder holds the rest of the launcher, and Cargo
-    // watches a folder with everything under it, so watching it would rerun this script
-    // (and rebuild every crate above this one) for any launcher file.
-    let mut inputs: BTreeSet<String> = BTreeSet::from(["launcher/src/precompile.rs".to_string()]);
+    let mut inputs = BTreeSet::from(["src/runtime/compile_shaders.rs".to_string()]);
     // The reader, and the 360's definitions it embeds (zone/build.rs): its header, its
     // rules and each asset's (zone/defs_pc/, the PC game's, are the map converter's).
     rust_files(root, "zone/src", &mut inputs);

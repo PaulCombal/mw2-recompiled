@@ -608,7 +608,7 @@ pub struct Pcm {
 /// What a PC sound file holds for the encoder.
 pub struct SoundPcm {
     pub pcm: Option<Pcm>,
-    /// Another format (ADPCM, 8-bit, MP3, ...), which isn't decoded.
+    /// Another format (ADPCM, 8-bit, Ogg, ...), which isn't decoded.
     pub compressed: bool,
 }
 
@@ -661,6 +661,9 @@ pub fn read_sound(raw: &[u8], plain: Option<PcmFormat>) -> SoundPcm {
         if tag == 0xFFFE && fmt.len() >= 26 {
             tag = le(fmt, 24, 2); // WAVE_FORMAT_EXTENSIBLE: its subformat
         }
+        if tag == 0x55 {
+            return mp3_sound(data); // WAVE_FORMAT_MPEGLAYER3
+        }
         if tag != 1 || bits != 16 || (channels != 1 && channels != 2) || rate == 0 || data.len() < 2 * channels as usize
         {
             return SoundPcm { pcm: None, compressed: true };
@@ -669,6 +672,19 @@ pub fn read_sound(raw: &[u8], plain: Option<PcmFormat>) -> SoundPcm {
     }
     match plain {
         Some(p) => SoundPcm { pcm: Some(samples(raw, p.rate, p.channels)), compressed: false },
-        None => SoundPcm { pcm: None, compressed: true },
+        None if is(0, b"OggS") || is(0, b"fLaC") => SoundPcm { pcm: None, compressed: true },
+        // An MP3 stream, which can start with a tag or with anything: the decoder finds
+        // its first frames, and one without any is another format.
+        None => mp3_sound(raw),
+    }
+}
+
+/// The audio of an MP3 stream; one with no frame that decodes is taken for another format.
+fn mp3_sound(data: &[u8]) -> SoundPcm {
+    match crate::mp3::decode(data) {
+        Some(d) if !d.samples.is_empty() => {
+            SoundPcm { pcm: Some(Pcm { samples: d.samples, rate: d.rate, channels: d.channels }), compressed: false }
+        }
+        _ => SoundPcm { pcm: None, compressed: true },
     }
 }

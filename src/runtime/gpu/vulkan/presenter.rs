@@ -1659,6 +1659,11 @@ impl Presenter {
             log_warn!("vulkan: no window (%s)", sdl_error());
             return false;
         }
+        // SAFETY: the window just made, on its thread.
+        #[cfg(windows)]
+        unsafe {
+            crate::runtime::guide_key::listen(self.window)
+        };
         // SAFETY: ICON is static, and SDL_LoadBMP_IO closes the stream it reads; the
         // window copies the surface, which is freed here.
         unsafe {

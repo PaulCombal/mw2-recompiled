@@ -21,6 +21,7 @@
 use crate::boundary::{path_of, utf8};
 use crate::play::TAKE_OVER;
 use crate::precompile;
+use mw2_shaders::shader_build::Title;
 use crate::settings;
 use crate::setup::{self, Outcome, Progress};
 use crate::single;
@@ -163,15 +164,23 @@ fn upgrade_in_terminal() -> i32 {
     0
 }
 
-// Compiles every shader of the game, from a terminal.
+// Compiles every shader of both games, from a terminal, each by its game.
 fn compile_in_terminal() -> i32 {
+    Title::BOTH.into_iter().map(compile_title_in_terminal).find(|&code| code != 0).unwrap_or(0)
+}
+
+fn compile_title_in_terminal(title: Title) -> i32 {
+    let name = match title {
+        Title::Campaign => "campaign",
+        Title::Multiplayer => "multiplayer",
+    };
     let progress = std::sync::Arc::new(precompile::Progress::default());
     let done = std::sync::Arc::new(AtomicBool::new(false));
     let result = {
         let pass = {
             let (progress, done) = (progress.clone(), done.clone());
             crate::spawn::thread(move || {
-                let result = precompile::compile(b"", true, &progress);
+                let result = precompile::compile(title, b"", true, &progress);
                 done.store(true, Ordering::SeqCst);
                 result
             })
@@ -183,14 +192,14 @@ fn compile_in_terminal() -> i32 {
             let now = 100u32.wrapping_mul(progress.compiled.load(Ordering::SeqCst)).checked_div(total).unwrap_or(0);
             if total != 0 && now != shown {
                 shown = now;
-                out(format!("compiling shaders: {now}%\n").as_bytes());
+                out(format!("compiling the {name}'s shaders: {now}%\n").as_bytes());
             }
         }
         // A panic aborts the launcher (panic = "abort"): the pass always returns.
         pass.join().unwrap_or_else(|_| unreachable!())
     };
     if !result.ok {
-        err(&[b"Shaders not compiled: ".as_slice(), &result.error, b"\n"].concat());
+        err(&[format!("The {name}'s shaders were not compiled: ").as_bytes(), &result.error, b"\n"].concat());
         return 1;
     }
     if result.no_libraries {
@@ -202,17 +211,19 @@ fn compile_in_terminal() -> i32 {
         return 0;
     }
     out(&[
-        format!("{} shaders compiled for ", result.shaders).as_bytes(),
+        format!("{name}: {} shaders compiled for ", result.shaders).as_bytes(),
         &result.device,
         format!(
             " in {:.1} s (reading the game's files {:.1} s), {} of them already in the cache; {} the translator \
-             cannot make, {} the driver refused; a {:.0} MB cache\n",
+             cannot make, {} the driver refused; a {:.0} MB cache, {} of {} looked up found in it again\n",
             result.compile_seconds,
             result.read_seconds,
             result.from_cache,
             result.untranslated,
             result.refused,
-            result.cache_bytes as f64 / 1e6
+            result.cache_bytes as f64 / 1e6,
+            result.found_again.0,
+            result.found_again.1
         )
         .as_bytes(),
     ]

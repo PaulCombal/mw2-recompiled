@@ -41,6 +41,7 @@ dependencies = [
  "mw2-install",
  "mw2-shaders",
  "mw2-truetype",
+ "mw2-zone",
  "ppc_recomp",
  "ppc_rt",
  "sdl3-sys",
@@ -60,7 +61,6 @@ dependencies = [
  "mw2-mapport",
  "mw2-shaders",
  "mw2-truetype",
- "mw2-zone",
  "sdl3-sys",
  "wmapro",
 ]

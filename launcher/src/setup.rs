@@ -29,7 +29,7 @@ pub(crate) const GAME_FOLDER: &str = "game";
 const TITLE_ID: u32 = 0x41560817;
 
 /// The discs an install takes, as a player reads them after "the" (DISCS).
-pub(crate) const DISC_NAMES: &str = "USA/Europe, French, Italian or Spanish";
+pub(crate) const DISC_NAMES: &str = "USA/Europe, French, German, Italian or Spanish";
 
 // The disc's two executables, and what the update makes of them, by the SHA-256 of
 // the image each decrypts to, which build.rs reads from mw2/. The game executables run
@@ -93,7 +93,7 @@ macro_rules! update_url {
 }
 
 #[cfg(not(mw2_version_tu0))]
-const DISCS: [KnownDisc; 4] = [
+const DISCS: [KnownDisc; 5] = [
     // The disc the build is made from: its update's files are in mw2/update, which
     // build.rs hashes.
     KnownDisc {
@@ -120,6 +120,19 @@ const DISCS: [KnownDisc; 4] = [
             ("patch_mp.ff", "d25b196758bd85f3d1a4d8bc1f37635c0458937cbeccfa08e4f7eeb1b573b7f5"),
             ("dlc1_ui_mp.ff", "7e22438805f25c3c7e13c903c13a06d8898f264edddfa33841720b434a6bc1f1"),
             ("dlc2_ui_mp.ff", "6f2c4f1dea7e791ba6f174d500a0b3c7977f4030c0c4652e947cdfcce65feab1"),
+        ],
+    },
+    KnownDisc {
+        media_id: 0x4BA1F097,
+        name: "German",
+        update_name: "TU_10LC20N_000001K000000.00000000001GD",
+        update_url: update_url!(
+            "Call%20of%20Duty%20-%20Modern%20Warfare%202%20%28Germany%29/TU6/TU_10LC20N_000001K000000.00000000001GD"
+        ),
+        added: [
+            ("patch_mp.ff", "e70906e2ffa7fb196fefe86852001ca51e1d40f31f2a159089963383b868fe2e"),
+            ("dlc1_ui_mp.ff", "06d87ee7f27ec80ac7a01a67b61bdf60e5eae5ee88cb0fd954a7233168e588fc"),
+            ("dlc2_ui_mp.ff", "7f26979599d4485bb9e31e39ba08e49dfe98ffa06114d1437110d19664d42e04"),
         ],
     },
     KnownDisc {

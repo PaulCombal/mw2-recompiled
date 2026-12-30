@@ -26,11 +26,12 @@ use crate::ui::{self, Card, Emblem, Frame, Pointer};
 use crate::update;
 use crate::{play, present, report, settings};
 use mw2_launcher::{Check, Release};
+use mw2_shaders::shader_build::Title;
 use sdl3_sys::everything as sdl;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -209,7 +210,9 @@ struct Job {
     kind: JobKind,
     progress: Arc<Progress>,
     compile: Arc<precompile::Progress>,
-    // JobKind::Compile: what to do once they are.
+    // JobKind::Compile: which game's shaders it is at, of `titles_for(then)`, and what to
+    // do once they are all compiled.
+    title: Arc<AtomicUsize>,
     then: Action,
     finished: Arc<AtomicBool>,
     thread: Option<JoinHandle<Ended>>,
@@ -219,6 +222,15 @@ impl Job {
     fn start(
         kind: JobKind,
         then: Action,
+        work: impl FnOnce(&Progress, &precompile::Progress) -> Ended + Send + 'static,
+    ) -> Job {
+        Job::start_with(kind, then, Arc::default(), work)
+    }
+
+    fn start_with(
+        kind: JobKind,
+        then: Action,
+        title: Arc<AtomicUsize>,
         work: impl FnOnce(&Progress, &precompile::Progress) -> Ended + Send + 'static,
     ) -> Job {
         let (progress, compile) = (Arc::new(Progress::default()), Arc::new(precompile::Progress::default()));
@@ -231,7 +243,7 @@ impl Job {
                 ended
             })
         };
-        Job { kind, progress, compile, then, finished, thread: Some(thread) }
+        Job { kind, progress, compile, title, then, finished, thread: Some(thread) }
     }
 
     fn cancel(&self) {
@@ -268,9 +280,46 @@ fn install_job(disc: PathBuf, update: PathBuf) -> Job {
     })
 }
 
+// Whose shaders are compiled before `then`: the game's it starts, or both games', after an
+// install. A bug report takes both, its own first: the run it records may go on in the
+// other game, from the menus, and that game's start could not have its shaders compiled
+// here, with this window waiting for the run to end.
+fn titles_for(then: Action) -> &'static [Title] {
+    match then {
+        Action::PlayCampaign => &[Title::Campaign],
+        Action::PlayMultiplayer => &[Title::Multiplayer],
+        Action::ReportMultiplayer => &[Title::Multiplayer, Title::Campaign],
+        _ => &[Title::Campaign, Title::Multiplayer],
+    }
+}
+
+// Each game's compile pass, one after the other, until one does not end well: the last
+// one's result, `current` when none had anything to compile.
+fn compile_titles(titles: &[Title], mut device: Vec<u8>, at: &AtomicUsize, compile: &precompile::Progress) -> Pass {
+    let mut current = true;
+    let mut last = Pass::default();
+    for (i, &title) in titles.iter().enumerate() {
+        for count in [&compile.shaders, &compile.compiled, &compile.files, &compile.files_read] {
+            count.store(0, Ordering::SeqCst);
+        }
+        at.store(i, Ordering::SeqCst);
+        last = precompile::compile(title, &device, false, compile);
+        current &= last.current;
+        if !last.ok {
+            break;
+        }
+        // The next one's for the same device.
+        device = last.device_id.clone();
+    }
+    last.current = current;
+    last
+}
+
 fn compile_job(then: Action, device: Vec<u8>) -> Job {
-    Job::start(JobKind::Compile, then, move |_, compile| {
-        let compiled = precompile::compile(&device, false, compile);
+    let title = Arc::<AtomicUsize>::default();
+    let at = title.clone();
+    Job::start_with(JobKind::Compile, then, title, move |_, compile| {
+        let compiled = compile_titles(titles_for(then), device, &at, compile);
         let result = if compiled.ok {
             Outcome::Done
         } else if compiled.cancelled {
@@ -2537,8 +2586,8 @@ impl App {
             "ADD MAP",
             "ADD MAP",
             cat!(
-                "Choose one of the map's files: its others, <map>.ff, <map>_load.ff, <map>.arena and <map>.iwd, are \
-                 taken from the same folder. A map made for the PC game (IW4x) is converted for the Xbox 360, which takes a minute or \
+                "Choose one of the map's files: its others, <map>.ff, <map>_load.ff, <map>.iwd and, if it has one, \
+                 <map>.arena, are taken from the same folder. A map made for the PC game (IW4x) is converted for the Xbox 360, which takes a minute or \
                  so; one converted already is added as it is. The .iwd gives its pictures, and its picture here; \
                  what the map takes from the PC game itself comes from PC GAME. The launcher keeps a copy of the map: \
                  the files you chose stay where they are.\n\n\
@@ -2976,8 +3025,7 @@ impl App {
                         " cannot prepare the game's shaders ahead, so the game may stutter. A newer driver usually can."
                     );
                 } else if !result.current {
-                    self.message =
-                        cat!("Every shader of the game, ", number(result.shaders), ", is compiled for this computer.");
+                    self.message = b"Every shader of the game is compiled for this computer.".to_vec();
                 }
                 self.message_is_error = false;
                 // Asked first: the start goes on past the question, or not.
@@ -3004,6 +3052,17 @@ impl App {
             } else {
                 self.message = cat!("The shaders could not be compiled, so the game cannot be played: ", result.error);
                 self.message_is_error = true;
+            }
+            // A game that started this launcher for its shaders left it what the game before
+            // it handed on: the level to start and its log to go on with. They are for the
+            // start this pass ends in, or the one the question about the driver ends in, and
+            // not for a game the player starts from the window later.
+            if !self.quit && self.driver_warned == Action::None {
+                for name in [c"MW2_LAUNCH_DATA", c"MW2_LOG_APPEND"] {
+                    // SAFETY: a C string; no job runs (the one that ended was joined), and
+                    // nothing but this thread starts one or a game.
+                    unsafe { sdl::SDL_unsetenv_unsafe(name.as_ptr()) };
+                }
             }
         }
 
@@ -3780,16 +3839,26 @@ pub fn run(updated: String, then: Action, device: Vec<u8>) -> i32 {
             };
             if app.job_shown() && app.job.as_ref().is_some_and(|job| job.kind == JobKind::Compile) {
                 // The game's files read, then their shaders compiled.
-                let progress = &app.job.as_ref().unwrap().compile;
+                let job = app.job.as_ref().unwrap();
+                let progress = &job.compile;
+                let titles = titles_for(job.then);
+                let at = job.title.load(Ordering::SeqCst).min(titles.len() - 1);
+                let whose = match titles[at] {
+                    Title::Campaign => "campaign",
+                    Title::Multiplayer => "multiplayer",
+                };
                 let shaders = progress.shaders.load(Ordering::SeqCst);
                 let compiled = progress.compiled.load(Ordering::SeqCst);
                 let files = progress.files.load(Ordering::SeqCst);
                 let read = progress.files_read.load(Ordering::SeqCst);
                 frame.busy = true;
-                frame.steps = 2;
-                frame.step = if shaders != 0 { 2 } else { 1 };
-                frame.step_title =
-                    if shaders != 0 { b"Compiling the shaders".to_vec() } else { b"Reading the game's files".to_vec() };
+                frame.steps = 2 * titles.len() as i32;
+                frame.step = 2 * at as i32 + if shaders != 0 { 2 } else { 1 };
+                frame.step_title = if shaders != 0 {
+                    cat!("Compiling the ", whose, "'s shaders")
+                } else {
+                    cat!("Reading the ", whose, "'s files")
+                };
                 frame.amount = if shaders != 0 {
                     cat!(number(compiled), " of ", number(shaders))
                 } else {

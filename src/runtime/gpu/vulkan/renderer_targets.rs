@@ -9,24 +9,21 @@
 // -- the frame, the pass, the submission, the report's skips -- it is asked through
 // `Frame`, which renderer.rs implements over its own disjoint fields.
 //
-// Unsafe by nature: every image, view, set and pipeline is made on the renderer's device
-// and named by commands queued on the recorder, which run later; an image is destroyed
-// only after retire_before_destroy has waited for every submission and the recorder.
+// Unsafe by nature: every image and view is made on the renderer's device and named by
+// commands queued on the recorder, which run later; an image is destroyed only after retire_before_destroy has waited for every submission and the recorder.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::device::Vk;
 use super::recorder;
 use super::renderer_in_place::InPlace;
 use super::renderer_state::TargetKey;
-use super::spirv_builtin::{cover_vertex_shader, fetch_depth_shader};
 use super::tracked::{self, TrackedImage, Transition};
 use super::util;
-use crate::log::{log_info, log_warn};
+use crate::log::log_info;
 use crate::runtime::gpu::registers::{
     ColorInfo, CopyControl, DepthInfo, RB_DEPTH_INFO, RB_SURFACE_INFO, RegisterFile, SurfaceInfo,
     color_target_format_name, depth_target_format_name,
 };
-use crate::runtime::gpu::shader::bindings::TEXTURE_SET;
 use ash::vk;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -151,10 +148,6 @@ pub struct Target {
     pub single_image: vk::Image,
     pub single_memory: vk::DeviceMemory,
     pub single_view: vk::ImageView,
-    /// A multisampled depth target's depth, for draw_depth_resolve to fetch, and the set
-    /// that names it.
-    pub sampled_view: vk::ImageView,
-    pub sampled_set: vk::DescriptorSet,
     pub draws: u64,
     pub presented: u64,
     /// Colour draws this frame; a multisampled target with any is the world pass.
@@ -190,8 +183,6 @@ impl Default for Target {
             single_image: vk::Image::null(),
             single_memory: vk::DeviceMemory::null(),
             single_view: vk::ImageView::null(),
-            sampled_view: vk::ImageView::null(),
-            sampled_set: vk::DescriptorSet::null(),
             draws: 0,
             presented: 0,
             colour_draws_this_frame: 0,
@@ -265,8 +256,6 @@ pub trait Frame {
     fn open_guest_query(&mut self);
     /// The rendering instance just opened: its colour, depth, samples, width and height.
     fn set_current(&mut self, colour: vk::ImageView, depth: vk::ImageView, samples: u32, width: u32, height: u32);
-    /// The pipeline, viewport and scissor are another draw's.
-    fn reset_bound(&mut self);
     /// Whether the pass open waits for where it goes (renderer_in_place.rs).
     fn in_place_open(&self) -> bool;
     /// The pass just begun waits for where it goes.
@@ -274,11 +263,6 @@ pub trait Frame {
     fn arena_used(&self) -> u32;
     fn arena_slot_bytes(&self) -> u32;
     fn setup(&self) -> Setup;
-    /// The draws' sets 1 and 2 and their layout, the shared pipeline layout
-    /// (shaders/src/pipeline.rs).
-    fn texture_set(&self) -> vk::DescriptorSet;
-    fn memory_set(&self) -> vk::DescriptorSet;
-    fn pipeline_layout(&self) -> vk::PipelineLayout;
     /// The present image the frame copies into.
     fn present(&self) -> Present;
     /// What the present image present() names was last used for.
@@ -304,28 +288,20 @@ pub struct MultisampleQuery {
     pub off: bool,
     /// MW2_MSAA.
     pub forced: u32,
-    /// MW2_FORCE_INSTANCE_DEPTH_RESOLVE (diagnostics).
-    pub instance_depth_resolve: bool,
     pub api_version: u32,
     pub colour_counts: vk::SampleCountFlags,
     pub depth_counts: vk::SampleCountFlags,
     pub stencil_counts: vk::SampleCountFlags,
-    pub sampled_depth_counts: vk::SampleCountFlags,
     /// VkPhysicalDeviceDepthStencilResolveProperties, zero before Vulkan 1.2 (not asked).
     pub depth_resolve_modes: vk::ResolveModeFlags,
     pub stencil_resolve_modes: vk::ResolveModeFlags,
-    /// Optimal-tiling features of the two depth formats.
-    pub depth_features: vk::FormatFeatureFlags,
-    pub float_depth_features: vk::FormatFeatureFlags,
 }
 
 /// What was decided: whether the console's multisampled surfaces are drawn multisampled,
-/// whether a multisampled depth surface's first sample is copied by a draw, and the
-/// counts the device offers for colour, depth and stencil alike.
+/// and the counts the device offers for colour, depth and stencil alike.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Multisampling {
     pub msaa: bool,
-    pub drawn_depth_resolve: bool,
     pub sample_counts: vk::SampleCountFlags,
     /// Why multisampling is off, for the line: 0 on, 1 MW2_NO_MSAA, 2 older than 1.2,
     /// 3 no first-sample depth resolve, 4 1x only.
@@ -368,21 +344,6 @@ pub fn decide_multisampling(q: &MultisampleQuery) -> Multisampling {
         && q.depth_resolve_modes.contains(vk::ResolveModeFlags::SAMPLE_ZERO)
         && q.stencil_resolve_modes.contains(vk::ResolveModeFlags::SAMPLE_ZERO);
     let msaa = !q.off && depth_resolve && !(sample_counts & !vk::SampleCountFlags::TYPE_1).is_empty();
-    // The depth resolve is a draw that samples the surface where the device can sample a
-    // multisampled depth image of both formats at the counts the title's 2x and 4x are
-    // drawn at.
-    let used = if msaa {
-        host_samples(1, msaa, q.forced, sample_counts) | host_samples(2, msaa, q.forced, sample_counts)
-    } else {
-        vk::SampleCountFlags::empty()
-    };
-    let mut drawn_depth_resolve = msaa
-        && (q.sampled_depth_counts & used) == used
-        && q.depth_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
-        && q.float_depth_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE);
-    if q.instance_depth_resolve {
-        drawn_depth_resolve = false;
-    }
     let why_off = if msaa {
         0
     } else if q.off {
@@ -394,12 +355,11 @@ pub fn decide_multisampling(q: &MultisampleQuery) -> Multisampling {
     } else {
         4
     };
-    Multisampling { msaa, drawn_depth_resolve, sample_counts, why_off }
+    Multisampling { msaa, sample_counts, why_off }
 }
 
 /// The renderer's start's block: the switches read, the device asked (its 1.2
-/// properties only on a 1.2 device, then each depth format's features), the decision
-/// taken and said. `properties` is what vkGetPhysicalDeviceProperties answered.
+/// properties only on a 1.2 device), the decision taken and said. `properties` is what vkGetPhysicalDeviceProperties answered.
 ///
 /// # Safety
 /// `vk` is the renderer's device, of the live `physical`.
@@ -407,8 +367,6 @@ pub unsafe fn multisampling(
     vk: &Vk,
     physical: vk::PhysicalDevice,
     properties: &vk::PhysicalDeviceProperties,
-    depth_format: vk::Format,
-    float_depth_format: vk::Format,
 ) -> Multisampling {
     let mut q = MultisampleQuery {
         off: crate::env::flag(c"MW2_NO_MSAA"),
@@ -417,7 +375,6 @@ pub unsafe fn multisampling(
         colour_counts: properties.limits.framebuffer_color_sample_counts,
         depth_counts: properties.limits.framebuffer_depth_sample_counts,
         stencil_counts: properties.limits.framebuffer_stencil_sample_counts,
-        sampled_depth_counts: properties.limits.sampled_image_depth_sample_counts,
         ..Default::default()
     };
     // SAFETY: the caller's.
@@ -432,13 +389,6 @@ pub unsafe fn multisampling(
             q.depth_resolve_modes = resolve.supported_depth_resolve_modes;
             q.stencil_resolve_modes = resolve.supported_stencil_resolve_modes;
         }
-        q.depth_features = vk.get_physical_device_format_properties(physical, depth_format).optimal_tiling_features;
-        q.float_depth_features =
-            vk.get_physical_device_format_properties(physical, float_depth_format).optimal_tiling_features;
-    }
-    #[cfg(feature = "diagnostics")]
-    {
-        q.instance_depth_resolve = super::trace::forcing().instance_depth_resolve;
     }
     let m = decide_multisampling(&q);
     say_multisampling(&m, q.forced);
@@ -451,15 +401,14 @@ pub fn say_multisampling(m: &Multisampling, forced: u32) {
         let counts = m.sample_counts;
         let has = |bit: vk::SampleCountFlags, text: &'static CStr| if counts.contains(bit) { text } else { c"" };
         log_info!(
-            "renderer: multisampling on: the device draws at%s%s%s%s, the title's 2x and 4x surfaces are drawn at %ux and %ux%s, depth resolved by %s",
+            "renderer: multisampling on: the device draws at%s%s%s%s, the title's 2x and 4x surfaces are drawn at %ux and %ux%s",
             has(vk::SampleCountFlags::TYPE_2, c" 2x"),
             has(vk::SampleCountFlags::TYPE_4, c" 4x"),
             has(vk::SampleCountFlags::TYPE_8, c" 8x"),
             has(vk::SampleCountFlags::TYPE_16, c" 16x"),
             host_samples(1, true, forced, counts).as_raw(),
             host_samples(2, true, forced, counts).as_raw(),
-            if crate::env::text(c"MW2_MSAA").is_some() { c" (MW2_MSAA)" } else { c"" },
-            if m.drawn_depth_resolve { c"a draw" } else { c"the rendering instance" }
+            if crate::env::text(c"MW2_MSAA").is_some() { c" (MW2_MSAA)" } else { c"" }
         );
     } else {
         let why = match m.why_off {
@@ -559,35 +508,12 @@ struct PassScaleCache {
     last_scale: u32,
 }
 
-// The depth resolve as a draw: its set and pipeline layouts, its pool of sets, a pipeline
-// per depth format (std::map's order, by the format's value), and a failure remembered.
-struct DrawnResolve {
-    set_layout: vk::DescriptorSetLayout,
-    layout: vk::PipelineLayout,
-    pool: vk::DescriptorPool,
-    pipelines: BTreeMap<i32, vk::Pipeline>,
-    failed: bool,
-}
-
-impl DrawnResolve {
-    const fn new() -> DrawnResolve {
-        DrawnResolve {
-            set_layout: vk::DescriptorSetLayout::null(),
-            layout: vk::PipelineLayout::null(),
-            pool: vk::DescriptorPool::null(),
-            pipelines: BTreeMap::new(),
-            failed: false,
-        }
-    }
-}
-
 /// The EDRAM surfaces as images.
 pub struct Targets {
     slab: Vec<Option<Box<Target>>>,
     free: Vec<u32>,
     map: BTreeMap<TargetKey, u32>,
     last: [LastTarget; 2],
-    drawn: DrawnResolve,
     pass: PassScaleCache,
     pub settings: TargetSettings,
     /// The clears after a resolve, by what Xenia's rectangle came to.
@@ -705,7 +631,6 @@ impl Targets {
             free: Vec::new(),
             map: BTreeMap::new(),
             last: [NO_LAST; 2],
-            drawn: DrawnResolve::new(),
             pass: PassScaleCache { known: false, last_info: u32::MAX, last_samples: u32::MAX, last_scale: 1 },
             settings,
             clears: ResolveClears::default(),
@@ -876,7 +801,7 @@ impl Targets {
             f.retire_before_destroy();
             let mut old = *self.get(id);
             // SAFETY: the caller's; the GPU and the recorder are done with it.
-            unsafe { destroy_target(vk, &mut self.drawn, &mut old) };
+            unsafe { destroy_target(vk, &mut old) };
             width = width.max(old.width);
             height = height.max(old.height);
             self.erase(key);
@@ -930,20 +855,11 @@ impl Targets {
         } else {
             usage & !vk::ImageUsageFlags::SAMPLED
         };
-        let sampled = key.depth
-            && self.settings.multisampling.drawn_depth_resolve
-            && target.samples != vk::SampleCountFlags::TYPE_1;
-        let usage = if sampled { usage | vk::ImageUsageFlags::SAMPLED } else { usage };
         // SAFETY: the caller's.
         if !unsafe { make_image(vk, &self.settings.memory, &mut target, usage, aspect) } {
             f.skip(c"render target allocation");
             return None;
         }
-        if sampled {
-            // SAFETY: the caller's; the image was just made.
-            unsafe { make_sampled_depth(vk, &mut self.drawn, &mut target) };
-        }
-
         log_info!(
             "renderer: %s target %ux%u at EDRAM tile %u (%s), %ux for the title's %ux",
             if key.depth { c"depth" } else { c"colour" },
@@ -1330,28 +1246,27 @@ impl Targets {
         }
         let single_image = target.single_image;
         // SAFETY: the caller's.
-        unsafe { self.resolve_depth_into(vk, f, id, at, width, height, DepthInto::Twin, false, tracked::COPIED_FROM) };
+        unsafe { self.resolve_depth_into(id, at, width, height, DepthInto::Twin, false, tracked::COPIED_FROM) };
         single_image
     }
 
     /// A multisampled target's rectangle resolved into `into` at the same place
-    /// (resolve_colour_into's twin for depth): by a draw that fetches sample 0 wherever
-    /// the target has its set (draw_depth_resolve), else by a rendering instance with
-    /// nothing drawn in it whose resolve takes sample 0 of the depth and of the stencil
-    /// attached with it: Intel's Windows driver, asked for the depth alone, resolved no
-    /// depth either (issue #37), and both at the first sample is what every 1.2 device
-    /// must offer. `into` keeps its contents
-    /// outside the rectangle or not, and is left in `after`; the target is left where the
-    /// resolve used it, for its next use to bring on (tracked.rs).
+    /// (resolve_colour_into's twin for depth), by a rendering instance with nothing drawn
+    /// in it whose resolve takes sample 0 of the depth and of the stencil attached with it,
+    /// as every 1.2 device must offer. Not the depth alone: Intel's Windows driver then
+    /// resolved neither (issue #37). Nor by a draw that fetches sample 0: AMD's Windows
+    /// driver (26.12.1, RX 6600) fetches 4 rows of every 8 wrong from a large depth image of
+    /// 2 samples, and smoke, which fades by this depth, had bars across it
+    /// (docs/rendering.md). `into` keeps its contents outside the rectangle or not, and is
+    /// left in `after`; the target is left where the resolve used it, for its next use to
+    /// bring on (tracked.rs).
     ///
     /// # Safety
-    /// `vk` is the renderer's live device; a copy's image and view are its, the view one
-    /// of both aspects of the image.
+    /// A copy's image and view are the renderer's device's, the view one of both aspects of
+    /// the image.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn resolve_depth_into<F: Frame>(
+    pub unsafe fn resolve_depth_into(
         &mut self,
-        vk: &Vk,
-        f: &mut F,
         id: u32,
         at: vk::Offset2D,
         width: u32,
@@ -1360,12 +1275,6 @@ impl Targets {
         keep: bool,
         after: TrackedImage,
     ) {
-        if self.get(id).sampled_set != vk::DescriptorSet::null()
-            // SAFETY: the caller's.
-            && unsafe { self.draw_depth_resolve(vk, f, id, at, width, height, &mut into, keep, after) }
-        {
-            return;
-        }
         let (into_image, into_view) = self.handles_of(id, &into);
         let target = self.get_mut(id);
         let view = target.view;
@@ -1428,112 +1337,7 @@ impl Targets {
         }
     }
 
-    /// resolve_depth_into's work done by a draw: a triangle over the rectangle whose
-    /// fragment shader fetches sample 0 at its own pixel and writes it as its depth, the
-    /// test ALWAYS with writes, the stencil not kept. False where the pipeline is
-    /// missing, and nothing recorded. Afterwards the draws' sets 1 and 2 are bound again
-    /// and `bound` is reset: the pipeline, viewport and scissor are this draw's now.
-    ///
-    /// # Safety
-    /// As resolve_depth_into's.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_depth_resolve<F: Frame>(
-        &mut self,
-        vk: &Vk,
-        f: &mut F,
-        id: u32,
-        at: vk::Offset2D,
-        width: u32,
-        height: u32,
-        into: &mut DepthInto<'_>,
-        keep: bool,
-        after: TrackedImage,
-    ) -> bool {
-        let format = self.get(id).format;
-        // SAFETY: the caller's.
-        let pipeline = unsafe { drawn_pipeline(vk, &mut self.drawn, format) };
-        if pipeline == vk::Pipeline::null() {
-            return false;
-        }
-        let (into_image, into_view) = self.handles_of(id, into);
-        let layout = self.drawn.layout;
-        let target = self.get_mut(id);
-        let area = vk::Rect2D {
-            offset: scaled_offset(at, target.scale),
-            extent: scaled_extent(vk::Extent2D { width, height }, target.scale),
-        };
-        let surface = target.image;
-        let set = target.sampled_set;
-        // The surface, written by the draws before, read by this one's fragment shader;
-        // `into` written as depth.
-        let fetched = target.track.enter(tracked::DEPTH_FETCHED, true).map(|t| (surface, DEPTH_ASPECTS, t));
-        let entering = self.track_of(id, into).enter(tracked::DEPTH_DRAWN, keep);
-        // Out of UNDEFINED, what was there is not loaded.
-        let discarded = entering.is_none_or(|t| t.from == vk::ImageLayout::UNDEFINED);
-        let entering = entering.map(|t| (into_image, DEPTH_ASPECTS, t));
-        let leaving = self.track_of(id, into).enter(after, true).map(|t| (into_image, DEPTH_ASPECTS, t));
-        let main_layout = f.pipeline_layout();
-        let main_sets = [f.texture_set(), f.memory_set()];
-        recorder::command(move |c| {
-            // SAFETY: the recorder's command buffer on the renderer's device; the surface,
-            // `into`, the set and both layouts live until a retire_before_destroy that waits
-            // for this call (the drawn resolve's objects until shutdown).
-            unsafe {
-                transitions_now(c, [fetched, entering]);
-                let depth = vk::RenderingAttachmentInfo {
-                    image_view: into_view,
-                    image_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                    load_op: if discarded { vk::AttachmentLoadOp::DONT_CARE } else { vk::AttachmentLoadOp::LOAD },
-                    store_op: vk::AttachmentStoreOp::STORE,
-                    ..Default::default()
-                };
-                // Nothing reads a resolved stencil.
-                let stencil = vk::RenderingAttachmentInfo {
-                    load_op: vk::AttachmentLoadOp::DONT_CARE,
-                    store_op: vk::AttachmentStoreOp::DONT_CARE,
-                    ..depth
-                };
-                let info = vk::RenderingInfo {
-                    render_area: area,
-                    layer_count: 1,
-                    p_depth_attachment: &depth,
-                    p_stencil_attachment: &stencil,
-                    ..Default::default()
-                };
-                c.vk.cmd_begin_rendering(c.into, &info);
-                c.vk.cmd_bind_pipeline(c.into, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                c.vk.cmd_bind_descriptor_sets(c.into, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
-                let viewport = vk::Viewport {
-                    x: area.offset.x as f32,
-                    y: area.offset.y as f32,
-                    width: area.extent.width as f32,
-                    height: area.extent.height as f32,
-                    min_depth: 0.0,
-                    max_depth: 1.0,
-                };
-                c.vk.cmd_set_viewport(c.into, 0, &[viewport]);
-                c.vk.cmd_set_scissor(c.into, 0, &[area]);
-                c.vk.cmd_draw(c.into, 3, 1, 0, 0);
-                c.vk.cmd_end_rendering(c.into);
-                transitions_now(c, [leaving, None]);
-                // The draws' own sets, which binding another layout's set 0 disturbed.
-                c.vk.cmd_bind_descriptor_sets(
-                    c.into,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    main_layout,
-                    TEXTURE_SET,
-                    &main_sets,
-                    &[],
-                );
-            }
-        });
-        // The pipeline, viewport and scissor are this draw's now.
-        f.reset_bound();
-        true
-    }
-
-    /// Every target destroyed and the map emptied, then
-    /// the drawn resolve's objects: after every target's sets are freed.
+    /// Every target destroyed and the map emptied.
     ///
     /// # Safety
     /// `vk` is the renderer's device, idle.
@@ -1542,40 +1346,12 @@ impl Targets {
         for id in ids {
             let mut target = *self.get(id);
             // SAFETY: the caller's.
-            unsafe { destroy_target(vk, &mut self.drawn, &mut target) };
+            unsafe { destroy_target(vk, &mut target) };
         }
         self.map.clear();
         self.slab.clear();
         self.free.clear();
         self.last = [NO_LAST; 2];
-        // SAFETY: the caller's.
-        unsafe { self.destroy_drawn_resolve(vk) };
-    }
-
-    /// The drawn resolve's pipelines, pool and layouts: after every
-    /// target's forget_sampled_depth.
-    ///
-    /// # Safety
-    /// `vk` is the renderer's device, idle.
-    pub unsafe fn destroy_drawn_resolve(&mut self, vk: &Vk) {
-        // SAFETY: the caller's; each handle was made here and nothing uses it.
-        unsafe {
-            for &pipeline in self.drawn.pipelines.values() {
-                if pipeline != vk::Pipeline::null() {
-                    vk.destroy_pipeline(pipeline);
-                }
-            }
-            if self.drawn.pool != vk::DescriptorPool::null() {
-                vk.destroy_descriptor_pool(self.drawn.pool);
-            }
-            if self.drawn.layout != vk::PipelineLayout::null() {
-                vk.destroy_pipeline_layout(self.drawn.layout);
-            }
-            if self.drawn.set_layout != vk::DescriptorSetLayout::null() {
-                vk.destroy_descriptor_set_layout(self.drawn.set_layout);
-            }
-        }
-        self.drawn = DrawnResolve::new();
     }
 }
 
@@ -1664,14 +1440,13 @@ unsafe fn destroy_single(vk: &Vk, target: &mut Target) {
     target.single_memory = vk::DeviceMemory::null();
 }
 
-/// A target's objects, its sampled view and set first.
+/// A target's objects.
 ///
 /// # Safety
 /// `vk` is the device that made them; nothing uses them any more.
-unsafe fn destroy_target(vk: &Vk, drawn: &mut DrawnResolve, target: &mut Target) {
+unsafe fn destroy_target(vk: &Vk, target: &mut Target) {
     // SAFETY: the caller's.
     unsafe {
-        forget_sampled_depth(vk, drawn, target);
         if target.view != vk::ImageView::null() {
             vk.destroy_image_view(target.view);
         }
@@ -2083,244 +1858,6 @@ unsafe fn clear_new_target<F: Frame>(vk: &Vk, f: &mut F, target: &mut Target) {
         let _ = vk.queue_submit(setup.queue, &[submit], setup.fence);
         super::failed(vk.wait_for_fences(&[setup.fence], true, u64::MAX), c"the set-up fence");
     }
-}
-
-// ---- the depth resolve as a draw: its layouts, pool, pipelines and sets ----------------
-
-/// The set and pipeline layouts and the pool of sets, once; a failure remembered. A set
-/// per multisampled depth target: 64.
-///
-/// # Safety
-/// `vk` is the renderer's live device.
-unsafe fn make_drawn_layout(vk: &Vk, drawn: &mut DrawnResolve) -> bool {
-    if drawn.layout != vk::PipelineLayout::null() {
-        return true;
-    }
-    if drawn.failed {
-        return false;
-    }
-    drawn.failed = true;
-    let binding = vk::DescriptorSetLayoutBinding {
-        binding: 0,
-        descriptor_type: vk::DescriptorType::SAMPLED_IMAGE,
-        descriptor_count: 1,
-        stage_flags: vk::ShaderStageFlags::FRAGMENT,
-        ..Default::default()
-    };
-    let set_info = vk::DescriptorSetLayoutCreateInfo { binding_count: 1, p_bindings: &binding, ..Default::default() };
-    // SAFETY: the caller's; every handle is made here.
-    unsafe {
-        if vk.create_descriptor_set_layout(&set_info, &mut drawn.set_layout) != vk::Result::SUCCESS {
-            return false;
-        }
-        let layout_info = vk::PipelineLayoutCreateInfo {
-            set_layout_count: 1,
-            p_set_layouts: &drawn.set_layout,
-            ..Default::default()
-        };
-        if vk.create_pipeline_layout(&layout_info, &mut drawn.layout) != vk::Result::SUCCESS {
-            return false;
-        }
-    }
-    // MW2_DUMP_SHADERS: the draw's two shaders.
-    #[cfg(feature = "diagnostics")]
-    {
-        super::trace::dump_builtin("drawn_resolve_cover_vertex", &cover_vertex_shader());
-        super::trace::dump_builtin("drawn_resolve_fetch_depth", &fetch_depth_shader());
-    }
-    let sets = 64u32;
-    let size = vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: sets };
-    let pool_info = vk::DescriptorPoolCreateInfo {
-        flags: vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET,
-        max_sets: sets,
-        pool_size_count: 1,
-        p_pool_sizes: &size,
-        ..Default::default()
-    };
-    // SAFETY: the caller's.
-    if unsafe { vk.create_descriptor_pool(&pool_info, &mut drawn.pool) } != vk::Result::SUCCESS {
-        return false;
-    }
-    drawn.failed = false;
-    true
-}
-
-/// A module of `words`, null when the driver refuses it.
-///
-/// # Safety
-/// `vk` is the renderer's live device.
-unsafe fn shader_module(vk: &Vk, words: &[u32]) -> vk::ShaderModule {
-    let info = vk::ShaderModuleCreateInfo { code_size: words.len() * 4, p_code: words.as_ptr(), ..Default::default() };
-    let mut module = vk::ShaderModule::null();
-    // SAFETY: the caller's.
-    let _ = unsafe { vk.create_shader_module(&info, &mut module) };
-    module
-}
-
-/// The drawn resolve's pipeline for depth `format`, made with the first target of it and
-/// kept, a failure (null) too.
-///
-/// # Safety
-/// `vk` is the renderer's live device; make_drawn_layout has run.
-unsafe fn drawn_pipeline(vk: &Vk, drawn: &mut DrawnResolve, format: vk::Format) -> vk::Pipeline {
-    if let Some(&pipeline) = drawn.pipelines.get(&format.as_raw()) {
-        return pipeline;
-    }
-    drawn.pipelines.insert(format.as_raw(), vk::Pipeline::null());
-    // SAFETY: the caller's.
-    let vertex = unsafe { shader_module(vk, &cover_vertex_shader()) };
-    // SAFETY: the caller's.
-    let fragment = unsafe { shader_module(vk, &fetch_depth_shader()) };
-    let stages: [vk::PipelineShaderStageCreateInfo; 2] = std::array::from_fn(|i| vk::PipelineShaderStageCreateInfo {
-        stage: if i != 0 { vk::ShaderStageFlags::FRAGMENT } else { vk::ShaderStageFlags::VERTEX },
-        module: if i != 0 { fragment } else { vertex },
-        p_name: c"main".as_ptr(),
-        ..Default::default()
-    });
-    let input = vk::PipelineVertexInputStateCreateInfo::default();
-    let assembly = vk::PipelineInputAssemblyStateCreateInfo {
-        topology: vk::PrimitiveTopology::TRIANGLE_LIST,
-        ..Default::default()
-    };
-    let viewport = vk::PipelineViewportStateCreateInfo { viewport_count: 1, scissor_count: 1, ..Default::default() };
-    let raster = vk::PipelineRasterizationStateCreateInfo {
-        polygon_mode: vk::PolygonMode::FILL,
-        cull_mode: vk::CullModeFlags::NONE,
-        line_width: 1.0,
-        ..Default::default()
-    };
-    let multisample = vk::PipelineMultisampleStateCreateInfo {
-        rasterization_samples: vk::SampleCountFlags::TYPE_1,
-        ..Default::default()
-    };
-    let depth = vk::PipelineDepthStencilStateCreateInfo {
-        depth_test_enable: vk::TRUE,
-        depth_write_enable: vk::TRUE,
-        depth_compare_op: vk::CompareOp::ALWAYS,
-        ..Default::default()
-    };
-    let blend = vk::PipelineColorBlendStateCreateInfo::default();
-    let dynamics = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-    let dynamic = vk::PipelineDynamicStateCreateInfo {
-        dynamic_state_count: 2,
-        p_dynamic_states: dynamics.as_ptr(),
-        ..Default::default()
-    };
-    let rendering = vk::PipelineRenderingCreateInfo {
-        depth_attachment_format: format,
-        stencil_attachment_format: format,
-        ..Default::default()
-    };
-    let info = vk::GraphicsPipelineCreateInfo {
-        p_next: (&rendering as *const vk::PipelineRenderingCreateInfo).cast(),
-        stage_count: 2,
-        p_stages: stages.as_ptr(),
-        p_vertex_input_state: &input,
-        p_input_assembly_state: &assembly,
-        p_viewport_state: &viewport,
-        p_rasterization_state: &raster,
-        p_multisample_state: &multisample,
-        p_depth_stencil_state: &depth,
-        p_color_blend_state: &blend,
-        p_dynamic_state: &dynamic,
-        layout: drawn.layout,
-        ..Default::default()
-    };
-    let mut made = [vk::Pipeline::null()];
-    let made_ok = vertex != vk::ShaderModule::null()
-        && fragment != vk::ShaderModule::null()
-        // SAFETY: the caller's; every structure above lives across the call.
-        && unsafe { vk.create_graphics_pipelines(vk::PipelineCache::null(), &[info], &mut made) } == vk::Result::SUCCESS;
-    let pipeline = if made_ok {
-        made[0]
-    } else {
-        log_warn!("renderer: the depth resolve's draw pipeline could not be made; resolving as before");
-        vk::Pipeline::null()
-    };
-    drawn.pipelines.insert(format.as_raw(), pipeline);
-    // SAFETY: the caller's; the pipeline holds what it needs of the modules.
-    unsafe {
-        if vertex != vk::ShaderModule::null() {
-            vk.destroy_shader_module(vertex);
-        }
-        if fragment != vk::ShaderModule::null() {
-            vk.destroy_shader_module(fragment);
-        }
-    }
-    pipeline
-}
-
-/// A multisampled depth target's depth-only view and the set naming it, in
-/// DEPTH_STENCIL_READ_ONLY; the pipeline made too, while the level loads rather than at
-/// its first frame. Without a set -- the pool of 64 dry -- the target
-/// is resolved by a rendering instance.
-///
-/// # Safety
-/// `vk` is the renderer's live device; the target's image is its.
-unsafe fn make_sampled_depth(vk: &Vk, drawn: &mut DrawnResolve, target: &mut Target) {
-    // SAFETY: the caller's.
-    unsafe {
-        if !make_drawn_layout(vk, drawn) || drawn_pipeline(vk, drawn, target.format) == vk::Pipeline::null() {
-            return;
-        }
-        let view = vk::ImageViewCreateInfo {
-            image: target.image,
-            view_type: vk::ImageViewType::TYPE_2D,
-            format: target.format,
-            subresource_range: range(vk::ImageAspectFlags::DEPTH),
-            ..Default::default()
-        };
-        if vk.create_image_view(&view, &mut target.sampled_view) != vk::Result::SUCCESS {
-            target.sampled_view = vk::ImageView::null();
-            return;
-        }
-        let allocate = vk::DescriptorSetAllocateInfo {
-            descriptor_pool: drawn.pool,
-            descriptor_set_count: 1,
-            p_set_layouts: &drawn.set_layout,
-            ..Default::default()
-        };
-        let mut set = [vk::DescriptorSet::null()];
-        if vk.allocate_descriptor_sets(&allocate, &mut set) != vk::Result::SUCCESS {
-            log_warn!(
-                "renderer: no descriptor set for a multisampled depth target; it is resolved by a rendering instance"
-            );
-            target.sampled_set = vk::DescriptorSet::null();
-            return;
-        }
-        target.sampled_set = set[0];
-        let image = vk::DescriptorImageInfo {
-            sampler: vk::Sampler::null(),
-            image_view: target.sampled_view,
-            image_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-        };
-        let write = vk::WriteDescriptorSet {
-            dst_set: target.sampled_set,
-            descriptor_count: 1,
-            descriptor_type: vk::DescriptorType::SAMPLED_IMAGE,
-            p_image_info: &image,
-            ..Default::default()
-        };
-        vk.update_descriptor_sets(&[write], &[]);
-    }
-}
-
-/// The target's set back to the pool and its sampled view gone.
-///
-/// # Safety
-/// `vk` is the device that made them; nothing uses them any more.
-unsafe fn forget_sampled_depth(vk: &Vk, drawn: &DrawnResolve, target: &mut Target) {
-    // SAFETY: the caller's.
-    unsafe {
-        if target.sampled_set != vk::DescriptorSet::null() {
-            let _ = vk.free_descriptor_sets(drawn.pool, &[target.sampled_set]);
-        }
-        if target.sampled_view != vk::ImageView::null() {
-            vk.destroy_image_view(target.sampled_view);
-        }
-    }
-    target.sampled_set = vk::DescriptorSet::null();
-    target.sampled_view = vk::ImageView::null();
 }
 
 // What the frame's diagnostics walk (renderer_diagnostics.rs's dump_targets).

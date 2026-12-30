@@ -66,18 +66,6 @@ fn hashes(root: &Path, strict: bool) {
     }
 }
 
-// MW2_LOGGING=OFF: the compile pass (src/precompile.rs) writes no log either
-// (cfg mw2_no_logging). Off is OFF, 0, FALSE, NO, N, IGNORE, NOTFOUND or empty, as the
-// game's build.rs reads it.
-fn logging() {
-    println!("cargo:rustc-check-cfg=cfg(mw2_no_logging)");
-    println!("cargo:rerun-if-env-changed=MW2_LOGGING");
-    let Ok(value) = env::var("MW2_LOGGING") else { return };
-    if ["OFF", "0", "FALSE", "NO", "N", "IGNORE", "NOTFOUND", ""].contains(&value.to_ascii_uppercase().as_str()) {
-        println!("cargo:rustc-cfg=mw2_no_logging");
-    }
-}
-
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).parent().unwrap().to_path_buf();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -86,7 +74,6 @@ fn main() {
     // workspace (an editor's, say) still checks the Rust without them.
     let strict = rerun_if("MW2_BUILD_DIR").is_some();
     hashes(&root, strict);
-    logging();
     // The release this build is, for the self-update (src/update.rs) to compare with the
     // newest: cargo xtask's --release-tag, which the release workflow gives. A build
     // without one does not update.

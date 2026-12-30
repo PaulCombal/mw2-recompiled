@@ -367,12 +367,17 @@ pub fn state_words(st: &Store, table: Option<NodeId>) -> Option<Vec<(u32, u32)>>
 /// A copy of a stateBitsTable with every entry's face culling (loadBits[0] bits 14-15,
 /// the same on both platforms: 1 none, 2 back, 3 front) set.
 pub fn with_cull(st: &mut Store, table: Option<NodeId>, cull: u32) -> Result<NodeId> {
+    with_state(st, table, 0xC000, cull << 14)
+}
+
+/// A copy of a stateBitsTable with the bits `mask` of every entry's loadBits[0] made `bits`.
+pub fn with_state(st: &mut Store, table: Option<NodeId>, mask: u32, bits: u32) -> Result<NodeId> {
     let lf = st.as_leaf(table).ok_or_else(|| Error::new("a render state table that is not plain data"))?;
     let (t, n, big) = (lf.t, lf.n, lf.big);
     let mut raw = lf.raw.clone();
     for w in raw.chunks_exact_mut(8) {
         let w0 = load(w, 4, big) as u32;
-        store(w, 4, u64::from((w0 & !0xC000) | (cull << 14)), big);
+        store(w, 4, u64::from((w0 & !mask) | bits), big);
     }
     Ok(st.make_leaf(t, n, raw, big))
 }

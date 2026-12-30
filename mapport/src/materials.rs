@@ -4,12 +4,12 @@
 // order and face culling stay the PC's.
 
 use crate::error::{Error, Result};
-use crate::num::store;
+use crate::num::{load, store, store_f32};
 use crate::ordered::AssetKey;
 use crate::porter::{Porter, SortKeySwap, port_error};
 use crate::query;
-use crate::tree::{FOLLOWING, NodeId};
-use std::collections::{BTreeSet, HashSet};
+use crate::tree::{FOLLOWING, NodeId, Roots, Store, collect};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TECHSET: &str = "MaterialTechniqueSet";
 
@@ -17,6 +17,60 @@ const TECHSET: &str = "MaterialTechniqueSet";
 /// The text split at each `sep`, empty parts kept.
 fn split(s: &str, sep: char) -> Vec<String> {
     s.split(sep).map(str::to_string).collect()
+}
+
+/// MW2's own name for a shader set of a map ported from another of the games: such a map
+/// names its sets as that game did, then ".3x" (CoD4's) or ".5x" (MW3's).
+fn ported_name(name: &str) -> Option<&str> {
+    name.strip_suffix(".3x").or_else(|| name.strip_suffix(".5x"))
+}
+
+/// MW2's own name for a PC shader set: without another game's suffix, and with "sm" for the
+/// "hsm" that is the same set with the PC's hardware shadow maps.
+pub(crate) fn own_name(name: &str) -> String {
+    ported_name(name).unwrap_or(name).replacen("_l_hsm_", "_l_sm_", 1)
+}
+
+/// loadBits[0]'s blend of the colours (source, destination, operation), and with its alpha
+/// test: the same bits on both platforms.
+const BLEND: u32 = 0x7FF;
+const DRAWN: u32 = 0x3FFF;
+const ALPHA_TEST: u32 = 0x3800;
+const NO_ALPHA_TEST: u32 = 0x800;
+
+fn has_water(st: &Store, m: NodeId) -> bool {
+    const WATER_MAP: i64 = 11;
+    let mut table = st.child(m, "textureTable");
+    if let Some(r) = st.as_ref(table) {
+        table = r.target;
+    }
+    let items = st.as_array(table).map(|a| a.items.as_slice()).unwrap_or_default();
+    items.iter().flatten().any(|&e| st.int(e, "semantic").is_ok_and(|s| s == WATER_MAP))
+}
+
+/// How a material draws its colours, the most common over its drawing passes (from
+/// technique 4 to the debug views at `end`).
+pub(crate) fn drawn_state(st: &Store, m: NodeId, end: usize) -> Option<u32> {
+    let words = query::state_words(st, st.child(m, "stateBitsTable"))?;
+    let entry = st.bytes(m, "stateBitsEntry").ok()?;
+    let votes: Vec<u32> =
+        entry.iter().take(end).skip(4).filter_map(|&e| words.get(usize::from(e)).map(|w| w.0 & DRAWN)).collect();
+    most_common(&votes)
+}
+
+/// loadBits[1]'s own part of the depth test: write, test and polygon offset (which pulls a
+/// decal towards the eye). The same bits on both platforms.
+const DEPTH: u32 = 0x3F;
+const DEPTH_WRITE: u32 = 0x1;
+const DEPTH_OFFSET: u32 = 0x30;
+
+/// How a material uses the depth buffer, the most common over its drawing passes.
+fn depth_state(st: &Store, m: NodeId, end: usize) -> Option<u32> {
+    let words = query::state_words(st, st.child(m, "stateBitsTable"))?;
+    let entry = st.bytes(m, "stateBitsEntry").ok()?;
+    let votes: Vec<u32> =
+        entry.iter().take(end).skip(4).filter_map(|&e| words.get(usize::from(e)).map(|w| w.1 & DEPTH)).collect();
+    most_common(&votes)
 }
 
 /// The first `n` characters of a name.
@@ -87,6 +141,72 @@ fn most_common(values: &[u32]) -> Option<u32> {
     Some(best.0)
 }
 
+/// The draw order (sort key) from which a lit material is a decal or see-through: the
+/// world's sortKeyLitDecal, 6 in every file. Below it, it is solid.
+pub(crate) const LIT_DECAL: i64 = 6;
+// MaterialStateFlags that say what the depth bits of the drawing passes do.
+const FLAG_DECAL: i64 = 0x4;
+const FLAG_WRITES_DEPTH: i64 = 0x8;
+
+/// The value with which a constant, by the name in its entry, does nothing, from what the
+/// game's shaders that read it compute; a constant that always does something has none.
+fn idle_constant(name: &[u8]) -> Option<[f32; 4]> {
+    // (Its fade is that number times a depth difference, held under 1; only it is read.)
+    const NO_FEATHER: f32 = 1e6;
+    Some(match name {
+        // Turns and moves the picture by the time.
+        b"uvAnimParms\0" => [0.0; 4],
+        // Added to the depth, and to where the picture behind is read.
+        b"eyeOffsetPar" | b"distortionSc" => [0.0; 4],
+        // The colour goes from the one to the other and multiplies the picture's.
+        b"falloffBegin" | b"falloffEndCo" => [1.0; 4],
+        // Scale and offset of how far that is, by distance, then by angle.
+        b"falloffParms" => [0.0, 1.0, 0.0, 1.0],
+        b"featherParms" => [NO_FEATHER, 0.0, 0.0, 0.0],
+        b"colorTint\0\0\0" => [1.0; 4],
+        _ => return None,
+    })
+}
+
+/// A constant's name in its entry without the number a merged ground's set gives those of
+/// its layers, and that number (0: the ground's, or no merged one).
+fn layer_constant(name: &[u8]) -> ([u8; 12], usize) {
+    let mut base: [u8; 12] = name.try_into().unwrap();
+    let end = base.iter().position(|&b| b == 0).unwrap_or(12);
+    match end.checked_sub(1).map(|last| (last, base[last])) {
+        Some((last, digit @ b'1'..=b'9')) => {
+            base[last] = 0;
+            (base, usize::from(digit - b'0'))
+        }
+        _ => (base, 0),
+    }
+}
+
+/// A material as the stock files have it.
+#[derive(Clone)]
+pub(crate) struct StockMaterial {
+    /// Its shader set.
+    pub(crate) set: String,
+    /// Its draw order (sort key).
+    pub(crate) sort: i64,
+    /// Its constants: the name in the entry -> the four numbers, big-endian.
+    pub(crate) constants: BTreeMap<[u8; 12], [u8; 16]>,
+}
+
+/// (shader set, constant) -> the value most of these materials with that set have for it.
+pub(crate) fn usual_constants(
+    materials: &BTreeMap<String, StockMaterial>,
+) -> BTreeMap<(String, [u8; 12]), [u8; 16]> {
+    let mut counts: BTreeMap<_, BTreeMap<[u8; 16], usize>> = BTreeMap::new();
+    for m in materials.values() {
+        for (name, value) in &m.constants {
+            *counts.entry((m.set.clone(), *name)).or_default().entry(*value).or_default() += 1;
+        }
+    }
+    let most = |values: BTreeMap<[u8; 16], usize>| values.into_iter().max_by_key(|v| v.1).unwrap().0;
+    counts.into_iter().map(|(key, values)| (key, most(values))).collect()
+}
+
 impl Porter<'_> {
     // ---- shader sets ----------------------------------------------------------------------
 
@@ -108,6 +228,8 @@ impl Porter<'_> {
     /// Radiant's tool shader sets (wc_tools, mc_tools), which draw nothing in game, and the
     /// HDR portal sets (hidden like them).
     fn is_tools(name: &str) -> bool {
+        // (by the name this game has it: wc_tools.3x is wc_tools)
+        let name = own_name(name);
         name.split('_').nth(1) == Some("tools") || name.contains("_distfalloff")
     }
 
@@ -177,6 +299,16 @@ impl Porter<'_> {
         if let Some(swapped) = self.techset_swaps.find(&name.to_string()) {
             return Ok(Some(swapped.clone()));
         }
+        // Another game's set, or the PC's: MW2's own of that name, or the nearest to it,
+        // stands in.
+        let own = own_name(name);
+        if own != name {
+            let best = if self.have(&own) { Some(own) } else { self.nearest_techset(&own)? };
+            if let Some(b) = &best {
+                self.techset_swaps.set(name.to_string(), b.clone());
+            }
+            return Ok(best);
+        }
         let mut best = if Self::is_tools(name) { self.invisible_techset(name) } else { None };
         if best.is_none() {
             best = self.similar_techset(name);
@@ -218,11 +350,74 @@ impl Porter<'_> {
         Ok(best)
     }
 
+    /// The stock shader set for a material of PC set `name` that draws its colours as `state`
+    /// (drawn_state), where no stock file has a set of its own name. A name from CoD4 does
+    /// not say how the set blends ("effect", "wc_unlit"), and a set that blends otherwise
+    /// draws another thing: of those that blend as the material does, the one sharing the most
+    /// leading name parts, then with the same alpha test, then the most parts in all.
+    fn techset_drawing(&mut self, name: &str, state: Option<u32>) -> Result<Option<String>> {
+        let own = own_name(name);
+        if self.have(&own) {
+            return Ok(Some(own));
+        }
+        if Self::is_tools(&own) {
+            return self.nearest_techset(name);
+        }
+        if let Some(similar) = self.similar_techset(&own) {
+            return Ok(Some(similar));
+        }
+        let Some(state) = state else { return self.nearest_techset(&own) };
+        let want = split(&own, '_');
+        let want_set: BTreeSet<&String> = want.iter().collect();
+        let mut best: Option<((usize, bool, i64), String)> = None;
+        for ((cand, theirs), &m) in self.templates_drawing.iter() {
+            // (A water's picture is one the game makes, which another material has none of.)
+            if theirs & BLEND != state & BLEND || !self.stock_has_techset(cand) || has_water(self.st, m) {
+                continue;
+            }
+            let parts = split(cand, '_');
+            let lead = want.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+            let missing = parts.iter().collect::<BTreeSet<_>>().iter().filter(|p| !want_set.contains(**p)).count();
+            let score = (lead, *theirs == state, common(&want, &parts) as i64 - missing as i64);
+            if lead != 0 && best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, cand.clone()));
+            }
+        }
+        match best {
+            Some((_, name)) => Ok(Some(name)),
+            None => self.nearest_techset(&own),
+        }
+    }
+
+    /// Gives material `d` a stock shader set of its own, where the one its PC set `ts` became
+    /// is another.
+    fn give_techset(&mut self, d: NodeId, name: &str) -> Result<()> {
+        let made = match self.given_techsets.get(name) {
+            Some(&made) => made,
+            None => {
+                let key = AssetKey::new(TECHSET, name);
+                let made = if self.resident.has(&key) || self.named.contains(&(key.ty.clone(), key.name.clone())) {
+                    self.reference(TECHSET, name)?
+                } else {
+                    let src = self.library.find(&key);
+                    let src = *src.ok_or_else(|| port_error(format!("no stock shader set {name}")))?;
+                    self.stock_copy(src)?
+                };
+                self.done.insert(made);
+                self.given_techsets.insert(name.to_string(), made);
+                made
+            }
+        };
+        self.st.set_child(d, "techniqueSet", Some(made));
+        self.st.set_ptr(d, "techniqueSet", FOLLOWING)
+    }
+
     pub(crate) fn pre_material_technique_set(&mut self, d: NodeId) -> Result<bool> {
         let mut name = query::asset_name(self.st, d).unwrap_or_default();
         if name.starts_with(',') {
             name.remove(0); // the PC file only names it too
         }
+        self.pc_techsets.entry(d).or_insert_with(|| name.clone());
         loop {
             let key = AssetKey::new(TECHSET, name.clone());
             if self.resident.has(&key) || self.named.contains(&(key.ty.clone(), name.clone())) {
@@ -378,8 +573,48 @@ impl Porter<'_> {
         if tsname.starts_with(',') {
             tsname.remove(0); // converted to a reference already
         }
-        let orig_ts = tsname.clone();
-        let mut tpl = self.material_templates.find(&tsname).copied();
+        // (The PC's name: the set may have become a stock one already.)
+        let orig_ts = ts.and_then(|ts| self.pc_techsets.get(&ts)).unwrap_or(&tsname).clone();
+        self.pc_material_sets.insert(d, self::own_name(&orig_ts));
+        let state = drawn_state(self.st, d, 44);
+        let mut tpl = None;
+        if let Some(ts) = ts
+            && !orig_ts.is_empty()
+            && let Some(near) = self.techset_drawing(&orig_ts, state)?
+        {
+            let hidden = self.hiding(&orig_ts, &near);
+            if near != tsname {
+                let c = self.st.child(d, "techniqueSet");
+                if tsname == orig_ts && c == Some(ts) && !self.done.contains(&ts) {
+                    // Not converted yet, and held here: it becomes that set.
+                    self.pc_techsets.insert(ts, orig_ts.clone());
+                    let s = self.st.make_str(near.clone());
+                    self.st.set_child(ts, "name", Some(s));
+                } else {
+                    self.give_techset(d, &near)?;
+                }
+            }
+            if hidden {
+                self.invisible.insert(d);
+            }
+            if near != orig_ts {
+                self.material_swaps.insert((orig_ts.clone(), near.clone()));
+            }
+            tsname = near;
+            // One drawn with the solid things too, or as this one with the see-through: the two
+            // draw their passes otherwise, and the game's list of the see-through models a view
+            // has is an eighth of the solid ones' (1024 bytes) and leaves out what does not fit.
+            let info = self.st.sub(d, "info")?;
+            let solid = self.st.int(info, "sortKey")? < LIT_DECAL;
+            tpl = state
+                .and_then(|state| {
+                    self.templates_ordered
+                        .find(&(tsname.clone(), state, solid))
+                        .or_else(|| self.templates_drawing.find(&(tsname.clone(), state)))
+                })
+                .or_else(|| self.material_templates.find(&tsname))
+                .copied();
+        }
         // A stock material of the same name and shader set: its own render state (culling,
         // draw order), not that of another one sharing the set.
         let key = AssetKey::new("Material", name.clone());
@@ -395,21 +630,6 @@ impl Porter<'_> {
                 }
             }
         }
-        if tpl.is_none()
-            && !tsname.is_empty()
-            && let Some(near) = self.nearest_techset(&tsname)?
-        {
-            // No stock file given has this shader set: the closest one there is.
-            // (A shader set's name is not empty without the set.)
-            let ts = ts.ok_or_else(|| Error::new("a material without its shader set"))?;
-            if self.hiding(&tsname, &near) {
-                self.invisible_ts.insert(ts);
-            }
-            let s = self.st.make_str(near.clone());
-            self.st.set_child(ts, "name", Some(s));
-            tpl = self.material_templates.find(&near).copied();
-            tsname = near;
-        }
         if ts.is_some_and(|ts| self.invisible_ts.contains(&ts)) {
             self.invisible.insert(d);
         }
@@ -417,11 +637,27 @@ impl Porter<'_> {
             return Err(port_error(format!("material {name}: no stock 360 material uses shader set {tsname}")));
         };
         // PC render state means nothing to the 360: it comes from the template, all but its
-        // face culling (the same bits on both).
+        // face culling and its use of the depth buffer (the same bits on both). A solid thing
+        // with a decal's offset shows through what is in front of it, and glass that writes
+        // depth hides what is drawn after it.
+        // (An invisible one is drawn as its template is: its alpha test is what hides it.)
+        let hidden = self.invisible.contains(&d);
+        if let Some(depth) = depth_state(self.st, d, 44).filter(|_| !hidden) {
+            self.pc_depth.insert(d, depth);
+        }
         if let Some(cull) = self.pc_cull_of(d)?
             && (cull == 1 || cull == 3)
         {
             self.pc_cull.insert(d, cull);
+        }
+        // Nor its alpha test, where the PC has none and the template blends the same.
+        if !hidden
+            && let (Some(ours), Some(theirs)) = (state, drawn_state(self.st, tpl, 33))
+            && ours & BLEND == theirs & BLEND
+            && ours & ALPHA_TEST == NO_ALPHA_TEST
+            && theirs & ALPHA_TEST != NO_ALPHA_TEST
+        {
+            self.not_alpha_tested.insert(d);
         }
         self.st.pop_child(d, "stateBitsTable");
         self.material_template.insert(d, tpl);
@@ -457,7 +693,13 @@ impl Porter<'_> {
             }
         }
         let info = self.st.sub(d, "info")?;
-        let sort = self.st.int(info, "sortKey")?;
+        let mut sort = self.st.int(info, "sortKey")?;
+        if let Some(stock) = self.stock_drawn.get(&name.to_ascii_lowercase())
+            && stock.set == self::own_name(&orig_ts)
+            && (sort < LIT_DECAL) == (stock.sort < LIT_DECAL)
+        {
+            sort = stock.sort;
+        }
         let sides = self.stock_sort_keys.as_ref().and_then(|keys| keys.get(&sort)).cloned();
         if !self.invisible.contains(&d)
             && !orig_ts.contains("_distfalloff")
@@ -524,6 +766,23 @@ impl Porter<'_> {
             c = query::with_cull(self.st, Some(c), cull)?;
             self.two_sided += 1;
         }
+        if self.not_alpha_tested.remove(&d) {
+            c = query::with_state(self.st, Some(c), ALPHA_TEST, NO_ALPHA_TEST)?;
+        }
+        if let (Some(ours), Some(theirs)) = (self.pc_depth.remove(&d), depth_state(self.st, tpl, 33))
+            && ours != theirs
+        {
+            c = self.with_depth(d, c, theirs, ours)?;
+            let mut flags = self.st.int(d, "stateFlags")? & !(FLAG_DECAL | FLAG_WRITES_DEPTH);
+            if ours & DEPTH_OFFSET != 0 {
+                flags |= FLAG_DECAL;
+            }
+            if ours & DEPTH_WRITE != 0 {
+                flags |= FLAG_WRITES_DEPTH;
+            }
+            self.st.set(d, "stateFlags", flags)?;
+            self.depth_kept += 1;
+        }
         self.st.set_child(d, "stateBitsTable", Some(c));
         self.st.set_ptr(d, "stateBitsTable", FOLLOWING)?;
         let hidden = self.invisible.remove(&d);
@@ -539,7 +798,172 @@ impl Porter<'_> {
                 self.invisible_materials.push(name.clone());
             }
         }
+        self.fill_constants(d, tpl)?;
+        self.cube_stand_ins(d, tpl)?;
         self.fill_textures(d, tpl, &name, hidden)
+    }
+
+    // A copy of state table `c` of converted material `d` whose drawing passes with depth bits
+    // `from` have `to`. A state the depth and shadow passes (0-3) use as well stays theirs,
+    // and the drawing passes get one of their own.
+    fn with_depth(&mut self, d: NodeId, c: NodeId, from: u32, to: u32) -> Result<NodeId> {
+        let lf = self.st.as_leaf(Some(c)).ok_or_else(|| Error::new("a render state table that is not plain data"))?;
+        let (t, big) = (lf.t, lf.big);
+        let mut raw = lf.raw.clone();
+        let mut entry = self.st.bytes(d, "stateBitsEntry")?.to_vec();
+        for state in 0..raw.len() / 8 {
+            let word = load(&raw[state * 8 + 4..], 4, big) as u32;
+            let uses = |e: &u8| usize::from(*e) == state;
+            if word & DEPTH != from || !entry.iter().skip(4).any(uses) {
+                continue;
+            }
+            let mut at = state;
+            if entry.iter().take(4).any(uses) {
+                at = raw.len() / 8;
+                raw.extend_from_within(state * 8..state * 8 + 8);
+                let new = u8::try_from(at).map_err(|_| Error::new("a material with too many render states"))?;
+                entry.iter_mut().skip(4).filter(|e| usize::from(**e) == state).for_each(|e| *e = new);
+            }
+            store(&mut raw[at * 8 + 4..at * 8 + 8], 4, u64::from(word & !DEPTH | to), big);
+        }
+        self.st.bytes_mut(d, "stateBitsEntry")?.copy_from_slice(&entry);
+        let states = raw.len() / 8;
+        self.st.set(d, "stateBitsCount", states as i64)?;
+        Ok(self.st.make_leaf(t, states as i64, raw, big))
+    }
+
+    // The name hashes of the material constants the shader set of stock material `tpl` reads.
+    fn constants_read(&mut self, tpl: NodeId) -> Result<BTreeSet<u32>> {
+        let c = self.st.child(tpl, "techniqueSet");
+        let Some(ts) = query::deref_struct(self.st, c)? else { return Ok(BTreeSet::new()) };
+        let name = query::without_commas(&query::asset_name(self.st, ts).unwrap_or_default());
+        if let Some(known) = self.shader_constants.get(&name) {
+            return Ok(known.clone());
+        }
+        self.techset_has(&name, 0)?; // (finds the stock sets' techniques)
+        let techniques = self.stock_techniques.as_ref().and_then(|map| map.get(&name)).cloned();
+        let mut read = BTreeSet::new();
+        for technique in techniques.unwrap_or_default() {
+            let Some(technique) = query::deref(self.st, technique)? else { continue };
+            let passes: Vec<NodeId> = collect(self.st, Roots::One(Some(technique)))?
+                .into_iter()
+                .filter(|&n| self.st.as_struct(Some(n)).is_some_and(|s| s.ty.name() == "MaterialPass"))
+                .collect();
+            if passes.is_empty() {
+                return Err(port_error(format!("shader set {name}: a technique without its passes")));
+            }
+            for pass in passes {
+                let args = self.st.child(pass, "args");
+                let args = query::deref(self.st, args)?;
+                for n in collect(self.st, Roots::One(args))? {
+                    if !self.st.as_struct(Some(n)).is_some_and(|s| s.ty.name() == "MaterialShaderArgument") {
+                        continue;
+                    }
+                    // A material's constant, for the vertex (0) or the pixel shader (6).
+                    if matches!(self.st.int(n, "type")?, 0 | 6) {
+                        let u = self.st.sub(n, "u")?;
+                        let big = self.st.st(u).big;
+                        let hash = self.st.data(u).get(..4).ok_or_else(|| Error::new("a shader argument cut short"))?;
+                        read.insert(load(hash, 4, big) as u32);
+                    }
+                }
+            }
+        }
+        self.shader_constants.insert(name, read.clone());
+        Ok(read)
+    }
+
+    /// The constants the shader set of stock material `tpl` reads and `have` (name hashes)
+    /// lacks, for converted material `of[0]` with the decal layers after it: entries of 32
+    /// bytes (name hash, 12 of name, four numbers), big-endian. The game looks a constant up
+    /// by its hash from where the last was found and checks no end: without it, it reads on
+    /// through memory to whatever holds that number, which takes milliseconds a draw and
+    /// gives the shader what comes after.
+    pub(crate) fn constants_lacking(
+        &mut self,
+        have: &BTreeSet<u32>,
+        tpl: NodeId,
+        of: &[NodeId],
+    ) -> Result<Vec<[u8; 32]>> {
+        let mut lacking = self.constants_read(tpl)?;
+        lacking.retain(|h| !have.contains(h));
+        if lacking.is_empty() {
+            return Ok(Vec::new());
+        }
+        let theirs = self.constant_table(tpl)?.map(|t| self.st.leaf(t).raw.clone()).unwrap_or_default();
+        let c = self.st.child(tpl, "techniqueSet");
+        let tpl_set = query::deref_struct(self.st, c)?.and_then(|ts| query::asset_name(self.st, ts));
+        let tpl_set = query::without_commas(&tpl_set.unwrap_or_default());
+        let mut out = Vec::new();
+        for entry in theirs.chunks_exact(32) {
+            if lacking.remove(&(load(entry, 4, true) as u32)) {
+                let mut entry: [u8; 32] = entry.try_into().unwrap();
+                let (constant, layer) = layer_constant(&entry[4..16]);
+                if let Some(&m) = of.get(layer)
+                    && let Some(value) = self.lacking_value(m, &tpl_set, constant)
+                {
+                    entry[16..].copy_from_slice(&value);
+                }
+                out.push(entry);
+            }
+        }
+        if let Some(hash) = lacking.first() {
+            return Err(port_error(format!("a stock material lacks constant {hash:08X}, which its shader set reads")));
+        }
+        self.constants_filled.0 += 1;
+        self.constants_filled.1 += out.len();
+        Ok(out)
+    }
+
+    // A constant converted material `m` lacks: as the game's own material of that name has it,
+    // if its shader set is the one the PC material had; else the value that does nothing; else
+    // the one most stock materials have with the set (the PC material's, else `tpl_set`).
+    fn lacking_value(&mut self, m: NodeId, tpl_set: &str, constant: [u8; 12]) -> Option<[u8; 16]> {
+        let set = self.pc_material_sets.get(&m).cloned().unwrap_or_default();
+        let name = query::asset_name(self.st, m).unwrap_or_default().to_ascii_lowercase();
+        let same = self.stock_drawn.get(&name).filter(|s| s.set == set);
+        if let Some(value) = same.and_then(|s| s.constants.get(&constant)) {
+            return Some(*value);
+        }
+        if let Some(idle) = idle_constant(&constant) {
+            let mut value = [0; 16];
+            for (at, number) in value.chunks_exact_mut(4).zip(idle) {
+                store_f32(at, number, true);
+            }
+            return Some(value);
+        }
+        let usual = |set: &str| self.stock_usual.get(&(set.to_string(), constant)).copied();
+        usual(&set).or_else(|| usual(tpl_set))
+    }
+
+    pub(crate) fn constant_table(&mut self, m: NodeId) -> Result<Option<NodeId>> {
+        let c = self.st.child(m, "constantTable");
+        Ok(query::deref(self.st, c)?.filter(|&n| self.st.is_leaf(Some(n))))
+    }
+
+    // Gives converted material `d` every constant its shader set reads, its table in the
+    // order of the hashes, in which the game looks them up.
+    fn fill_constants(&mut self, d: NodeId, tpl: NodeId) -> Result<()> {
+        let table = self.constant_table(d)?;
+        let raw = table.map(|t| self.st.leaf(t).raw.clone()).unwrap_or_default();
+        let mut entries: Vec<[u8; 32]> = raw.chunks_exact(32).map(|e| e.try_into().unwrap()).collect();
+        let hash = |e: &[u8; 32]| load(e, 4, true) as u32;
+        let have = entries.iter().map(hash).collect();
+        let lacking = self.constants_lacking(&have, tpl, &[d])?;
+        if lacking.is_empty() && entries.is_sorted_by_key(hash) {
+            return Ok(());
+        }
+        entries.extend(lacking);
+        entries.sort_by_key(hash);
+        let like = match table {
+            Some(t) => Some(t),
+            None => self.constant_table(tpl)?,
+        };
+        let t = like.and_then(|l| self.st.leaf(l).t);
+        let made = self.st.make_leaf(t, entries.len() as i64, entries.concat(), true);
+        self.st.set_child(d, "constantTable", Some(made));
+        self.st.set_ptr(d, "constantTable", FOLLOWING)?;
+        self.st.set(d, "constantCount", entries.len() as i64)
     }
 
     /// Gives material `d` every picture its shader set reads (as stock material `tpl`, of
@@ -646,4 +1070,36 @@ fn copy_into(to: &mut [u8], from: &[u8]) -> Result<()> {
         .ok_or_else(|| Error::new("a material's render state is larger than its room"))?
         .copy_from_slice(from);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_constant_that_can_do_nothing_has_the_value_for_it() {
+        assert_eq!(idle_constant(b"uvAnimParms\0"), Some([0.0; 4]));
+        assert_eq!(idle_constant(b"falloffParms"), Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(idle_constant(b"envMapParms\0"), None);
+    }
+
+    #[test]
+    fn a_merged_grounds_constant_is_its_layers() {
+        assert_eq!(layer_constant(b"envMapParms\0"), (*b"envMapParms\0", 0));
+        assert_eq!(layer_constant(b"envMapParms2"), (*b"envMapParms\0", 2));
+        assert_eq!(layer_constant(b"colorTint1\0\0"), (*b"colorTint\0\0\0", 1));
+    }
+
+    #[test]
+    fn the_usual_constant_is_what_most_materials_of_the_set_have() {
+        let one = |set: &str, value: u8| StockMaterial {
+            set: set.to_string(),
+            sort: 0,
+            constants: BTreeMap::from([(*b"envMapParms\0", [value; 16])]),
+        };
+        let all = [("a", one("s", 9)), ("b", one("s", 4)), ("c", one("s", 4)), ("d", one("t", 7))];
+        let usual = usual_constants(&all.map(|(n, m)| (n.to_string(), m)).into());
+        assert_eq!(usual[&("s".to_string(), *b"envMapParms\0")], [4; 16]);
+        assert_eq!(usual[&("t".to_string(), *b"envMapParms\0")], [7; 16]);
+    }
 }

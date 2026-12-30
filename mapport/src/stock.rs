@@ -151,7 +151,9 @@ fn localized(st: &mut Store, inside: &mut HashSet<NodeId>, o: NodeId) -> Result<
             if let Some(r) = c.filter(|&r| st.is_ref(Some(r))) {
                 return localized(st, inside, r);
             }
-            if let Some(s) = c.filter(|&s| st.is_struct(Some(s))) {
+            // (or the list of them a member a zone holds once for each language has: a
+            // sound alias's sound files)
+            if let Some(s) = c.filter(|&s| st.is_struct(Some(s)) || st.as_array(Some(s)).is_some()) {
                 take(st, inside, Some(s))?;
                 return Ok(s);
             }
@@ -589,16 +591,9 @@ impl Porter<'_> {
     // ---- models -----------------------------------------------------------------------------
 
     /// Placed models a stock 360 file also has are drawn with the stock copy: it goes in
-    /// first, and each placed copy points at it. The converted model is renamed and left out
-    /// unless other assets point into it; a model anything but placed copies holds stays as
-    /// it is.
+    /// first, each placed copy points at it, and the converted model is left out. One that
+    /// anything but placed copies holds, or that another asset points into, stays as it is.
     pub(crate) fn stock_model_swap(&mut self) -> Result<()> {
-        let mut top: HashSet<NodeId> = HashSet::new();
-        for &e in self.root.assets.iter() {
-            if let Some(a) = entry_asset(self.st, e).filter(|&a| self.st.is_struct(Some(a))) {
-                top.insert(a);
-            }
-        }
         let mut holders: HashMap<NodeId, BTreeSet<bool>> = HashMap::new();
         let assets = self.root.assets.clone();
         for_each(&mut *self.st, Roots::Entries(&assets), |st, n| {
@@ -624,9 +619,7 @@ impl Porter<'_> {
             Ok(())
         })?;
         let mut front: Vec<NodeId> = Vec::new();
-        let mut moved: Vec<NodeId> = Vec::new();
         let mut swapped_models: Vec<NodeId> = Vec::new();
-        let mut kinds = 0usize;
         let only_placed = BTreeSet::from([true]);
         for o in collect(self.st, Roots::Entries(&assets))? {
             if !self.st.as_struct(Some(o)).is_some_and(|s| s.is_asset_named("XModel")) || self.done.contains(&o) {
@@ -647,17 +640,10 @@ impl Porter<'_> {
             let entry = self.st.make_entry("xmodel", Some(m));
             front.push(entry);
             self.model_swap.insert(o, entry);
-            let s = self.st.make_str(format!("~pc/{nm}"));
-            self.st.set_child(o, "name", Some(s));
-            if !top.contains(&o) {
-                moved.push(self.st.make_entry("xmodel", Some(o)));
-            }
             swapped_models.push(o);
-            kinds += 1;
         }
         if !swapped_models.is_empty() {
-            // The converted copy goes too when nothing but placed copies points at it: each
-            // took one of the game's 1,536 model places.
+            // Those that something else points into stay.
             let st = &mut *self.st;
             let mut inside: HashMap<NodeId, usize> = HashMap::new();
             let mut own: HashSet<NodeId> = HashSet::new();
@@ -689,19 +675,37 @@ impl Porter<'_> {
                 }
                 Ok(())
             })?;
+            // And those that one that stays points into.
+            let mut look: Vec<usize> = keep.iter().copied().collect();
+            while let Some(at) = look.pop() {
+                for_each(st, Roots::One(Some(swapped_models[at])), |st, x| {
+                    for y in each_pointer(st, x) {
+                        if let Some(r) = st.as_ref(y)
+                            && let Some(&k) = r.target.and_then(|t| inside.get(&t))
+                            && keep.insert(k)
+                        {
+                            look.push(k);
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            // (front has their stock copies in the same order)
+            let mut at = 0..;
+            front.retain(|_| at.next().is_none_or(|k| !keep.contains(&k)));
+            for &k in &keep {
+                self.model_swap.remove(&swapped_models[k]);
+            }
             let gone: HashSet<NodeId> =
                 swapped_models.iter().enumerate().filter(|(k, _)| !keep.contains(k)).map(|(_, &m)| m).collect();
-            moved.retain(|&e| !entry_asset(st, e).is_some_and(|a| gone.contains(&a)));
             self.root
                 .assets
                 .retain(|&e| !entry_asset(st, e).is_some_and(|a| st.is_struct(Some(a)) && gone.contains(&a)));
-            self.say(&format!(
-                "  {} converted copies of those models left out ({} kept: other assets point into them)",
-                gone.len(),
-                keep.len()
-            ))?;
+            if !keep.is_empty() {
+                self.say(&format!("  {} more kinds keep the converted copy: other assets point into it", keep.len()))?;
+            }
         }
-        front.extend(moved);
+        let kinds = front.len();
         self.root.assets.splice(0..0, front);
         self.say(&format!("  {kinds} kinds of static model drawn with the stock 360 copy"))
     }
@@ -872,6 +876,49 @@ impl Porter<'_> {
         self.root.assets.splice(at..at, made);
         if count != 0 {
             self.say(&format!("  {count} breakable parts copied in ({painted} paint materials the map's own)"))?;
+        }
+        Ok(())
+    }
+
+    /// The scripts the map names and leaves to the game's files, each from the stock file
+    /// planned, and the animations such a script names (%name) that the map lacks.
+    pub(crate) fn add_scripts(&mut self) -> Result<()> {
+        let mut have: HashSet<String> = HashSet::new();
+        for e in self.root.assets.clone() {
+            if entry_type(self.st, e) == "xanim"
+                && let Some(a) = entry_asset(self.st, e).filter(|&a| self.st.is_struct(Some(a)))
+            {
+                have.insert(name(self.st, a).unwrap_or_default().to_ascii_lowercase());
+            }
+        }
+        for (script, path) in self.carried_scripts.clone() {
+            let Some(file) = self.refs.iter().rfind(|f| f.path == path).cloned() else { continue };
+            let mut theirs: HashMap<(bool, String), NodeId> = HashMap::new();
+            for &e in &file.tree.assets {
+                let ty = entry_type(self.st, e);
+                if (ty == "rawfile" || ty == "xanim")
+                    && let Some(a) = entry_asset(self.st, e).filter(|&a| self.st.is_struct(Some(a)))
+                {
+                    theirs.insert((ty == "xanim", name(self.st, a).unwrap_or_default().to_ascii_lowercase()), a);
+                }
+            }
+            let Some(&raw) = theirs.get(&(false, script)) else { continue };
+            let text = crate::query::rawfile_text(self.st, raw)?;
+            for part in text.split('%').skip(1) {
+                let anim: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let anim = anim.to_ascii_lowercase();
+                if let Some(&a) = theirs.get(&(true, anim.clone()))
+                    && have.insert(anim)
+                {
+                    let made = self.stock_copy(a)?;
+                    self.remap_bones(&[Some(made)], file.tree.script_strings)?;
+                    let e = self.st.make_entry("xanim", Some(made));
+                    self.root.assets.push(e);
+                }
+            }
+            let made = self.stock_copy(raw)?;
+            let e = self.st.make_entry("rawfile", Some(made));
+            self.root.assets.push(e);
         }
         Ok(())
     }

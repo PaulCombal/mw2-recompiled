@@ -306,7 +306,7 @@ impl Renderer {
         // The console's 2x and 4x surfaces are drawn with that many samples unless
         // MW2_NO_MSAA=1 (renderer_targets.rs's multisampling says how it is decided).
         // SAFETY: the renderer's device, of `physical`.
-        let samples = unsafe { multisampling(vk, physical, &properties, depth_format, float_depth_format) };
+        let samples = unsafe { multisampling(vk, physical, &properties) };
 
         // MW2_SCALE=2 to 4 draws everything that many times wider and taller (4 is for a
         // 32:9 frame, 1280x360 drawn as 5120x1440); the scale is lowered until a surface
@@ -369,7 +369,7 @@ impl Renderer {
         self.pipelines.scaled = shadow_scale > 1;
         self.pipelines.depth_format = depth_format;
 
-        // The launcher compiled every shader for a device, a scale and the game's files;
+        // The compile pass compiled every shader for a device, a scale and the game's files;
         // this run draws on the device and at the scale just settled.
         check_compiled(&instance, physical, shadow_scale > 1);
 
@@ -940,7 +940,7 @@ unsafe fn make_arena(vk: &Vk, core: &mut Core, reach: u64) -> bool {
     true
 }
 
-/// The renderer's start's check of the launcher's marker (shaders/src/marker.rs): the
+/// The renderer's start's check of the compile pass's marker (shaders/src/marker.rs): the
 /// device's id, this run's fingerprint and the verdict on it, the marker's shader count,
 /// and whether the pipeline cache loaded (read only when the rest says yes).
 fn check_compiled(instance: &ash::Instance, physical: vk::PhysicalDevice, scaled: bool) {
@@ -952,17 +952,18 @@ fn check_compiled(instance: &ash::Instance, physical: vk::PhysicalDevice, scaled
     let custom_maps = crate::env::flag(c"MW2_CUSTOM_MAPS");
     // SAFETY: the renderer's physical device, of the shared pipeline's instance.
     let device = unsafe { pipeline::device_id(instance, physical) }.into_bytes();
-    let mods = crate::runtime::mods::shader_folders();
-    let fingerprint = unsafe { marker::fingerprint(instance, physical, scaled, &c.game_folder, custom_maps, &mods) };
+    let mods = crate::runtime::mods::shader_folders(&c.game_folder);
+    let title = crate::runtime::compile_shaders::TITLE;
+    let fingerprint = unsafe { marker::fingerprint(title, instance, physical, scaled, &c.game_folder, custom_maps, &mods) };
     let mut reason: &'static str = "";
-    let mut current = marker::compiled(&fingerprint, scaled, Some(&mut reason));
+    let mut current = marker::compiled(title, &fingerprint, scaled, Some(&mut reason));
     let mut why = reason.as_bytes().to_vec();
-    let shaders = marker::read_marker(scaled).shaders;
+    let marker::Marker { shaders, found_again, .. } = marker::read_marker(title, scaled);
     // The scale's own cache, now that the scale is known; nothing is built with the
     // shared pipeline's before the title runs. A cache the marker does not describe is
     // neither read nor written back.
     if current {
-        pipeline::set_cache_path(Some(mw2_shaders::shader_build::cache_file(scaled).as_bytes()));
+        pipeline::set_cache_path(Some(mw2_shaders::shader_build::cache_file(title, scaled).as_bytes()));
         pipeline::reopen_cache();
     }
     let cache_loaded = pipeline::cache_loaded();
@@ -975,7 +976,12 @@ fn check_compiled(instance: &ash::Instance, physical: vk::PhysicalDevice, scaled
     c.why = why;
     if current {
         log_info!("renderer: every shader of the game is compiled for this device (%u)", shaders);
-        let state = if shaders != 0 {
+        let state = if shaders != 0 && found_again.1 != 0 {
+            // Fewer found than looked up: the driver does not keep, or does not find,
+            // what the pass compiled, and compiles it again in play.
+            let (found, tried) = found_again;
+            format!("yes, {shaders} for this device, driver and scale; {found} of {tried} looked up were in the cache")
+        } else if shaders != 0 {
             format!("yes, {shaders} for this device, driver and scale")
         } else {
             "none: the device has no pipeline libraries, so each is compiled at its first draw".to_owned()

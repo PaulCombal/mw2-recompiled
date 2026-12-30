@@ -41,11 +41,10 @@ pub fn deterministic() -> bool {
 /// The forced fallbacks, read once at the renderer's initialise (start).
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Forced {
-    pub instance_depth_resolve: bool, // MW2_FORCE_INSTANCE_DEPTH_RESOLVE
-    pub no_multi_draw: bool,          // MW2_NO_MULTI_DRAW
+    pub no_multi_draw: bool, // MW2_NO_MULTI_DRAW
 }
 
-static FORCED: Mutex<Forced> = Mutex::new(Forced { instance_depth_resolve: false, no_multi_draw: false });
+static FORCED: Mutex<Forced> = Mutex::new(Forced { no_multi_draw: false });
 
 pub fn forcing() -> Forced {
     *FORCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -375,10 +374,6 @@ impl Line {
         self
     }
 
-    pub(super) fn forget(&mut self, kind: Kind, handle: u64) {
-        self.state.names[kind as usize].remove(&handle);
-    }
-
     pub(super) fn named_with(&self, kind: Kind, handle: u64, prefix: &str) -> bool {
         self.state.name_of(kind, handle).is_some_and(|name| name.starts_with(prefix))
     }
@@ -656,10 +651,7 @@ pub fn start(
 ) {
     use vk::Handle;
     DETERMINISTIC.store(env::flag(c"MW2_DETERMINISTIC"), Ordering::Relaxed);
-    let forced = Forced {
-        instance_depth_resolve: env::flag(c"MW2_FORCE_INSTANCE_DEPTH_RESOLVE"),
-        no_multi_draw: env::flag(c"MW2_NO_MULTI_DRAW"),
-    };
+    let forced = Forced { no_multi_draw: env::flag(c"MW2_NO_MULTI_DRAW") };
     *FORCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = forced;
     let refused_libraries = match env::text(c"MW2_FORCE_REFUSED_LIBRARIES").map(CStr::to_bytes) {
         Some(b"vertex") => 1,
@@ -672,9 +664,6 @@ pub fn start(
         log_info!(
             "renderer: MW2_DETERMINISTIC: completed = submitted, no optimised links, no shader workers, every doomed texture destroyed at once, no GPU timing"
         );
-    }
-    if forced.instance_depth_resolve {
-        log_info!("renderer: MW2_FORCE_INSTANCE_DEPTH_RESOLVE: no drawn depth resolve");
     }
     if forced.no_multi_draw {
         log_info!("renderer: MW2_NO_MULTI_DRAW: one call a draw");

@@ -33,6 +33,9 @@ ash = { version = "=0.38.0", default-features = false, features = ["std", "linke
 # The shader translator, the device, the pipeline layout and the shader build the
 # launcher shares (shaders/).
 mw2-shaders = { path = "shaders" }
+# The game's fastfiles read as its loader streams them, for the shaders the compile pass
+# builds (src/runtime/compile_shaders.rs).
+mw2-zone = { path = "zone" }
 # The XMA frame decoder, which the launcher shares (wmapro/).
 wmapro = { path = "wmapro" }
 # The executable's image and its SHA-256, which the launcher and cargo xtask share

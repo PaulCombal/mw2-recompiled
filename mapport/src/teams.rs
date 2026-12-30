@@ -437,6 +437,62 @@ pub fn arena_teams(arena: &str, map: &str) -> Option<Teams> {
     None
 }
 
+/// The arena file's text with the teams of `map`'s block set to `teams`: the game takes them
+/// from there before the map's script (getMapCustom), and shows a team it doesn't know
+/// without a name or an emblem.
+pub fn arena_with_teams(text: &[u8], map: &str, teams: &Teams) -> Vec<u8> {
+    let is_blank = |b: u8| b.is_ascii_whitespace();
+    let mut out = Vec::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(open) = text[from..].iter().position(|&b| b == b'{').map(|k| from + k) {
+        let close = text[open..].iter().position(|&b| b == b'}').map_or(text.len(), |k| open + k);
+        // Each pair's key, and where its value is.
+        let mut found: Vec<(String, usize, usize)> = Vec::new();
+        let mut i = open + 1;
+        while i < close {
+            if is_blank(text[i]) {
+                i += 1;
+                continue;
+            }
+            if text[i..close].starts_with(b"//") {
+                i = text[i..close].iter().position(|&b| b == b'\n').map_or(close, |k| i + k);
+                continue;
+            }
+            let start = i;
+            while i < close && !is_blank(text[i]) && text[i] != b'"' {
+                i += 1;
+            }
+            let key = String::from_utf8_lossy(&text[start..i]).to_ascii_lowercase();
+            while i < close && is_blank(text[i]) {
+                i += 1;
+            }
+            let quoted = i < close && text[i] == b'"';
+            i += usize::from(quoted);
+            let value = i;
+            while i < close && if quoted { text[i] != b'"' } else { !is_blank(text[i]) } {
+                i += 1;
+            }
+            found.push((key, value, i));
+            i += usize::from(quoted);
+        }
+        let ours = found.iter().any(|(k, a, b)| k == "map" && text[*a..*b].eq_ignore_ascii_case(map.as_bytes()));
+        for (key, a, b) in found {
+            let team = match key.as_str() {
+                "allieschar" if ours => &teams.allies,
+                "axischar" if ours => &teams.axis,
+                _ => continue,
+            };
+            out.extend_from_slice(&text[from..a]);
+            out.extend_from_slice(team.as_bytes());
+            from = b;
+        }
+        out.extend_from_slice(&text[from..close]);
+        from = close;
+    }
+    out.extend_from_slice(&text[from..]);
+    out
+}
+
 /// Where the line after a script's `main() {` starts: past the first "main", blanks, "(",
 /// blanks, ")", blanks, "{" and the rest of its line with its newline.
 fn after_main(text: &str) -> Option<usize> {
@@ -590,6 +646,59 @@ impl Porter<'_> {
         self.warn("no stock map given carries the calling card titles and emblems; they show as missing in matches")
     }
 
+    /// The menu pictures every stock map carries that the map lacks (the awards at a
+    /// match's end, ...) and that nothing picked so far brings, from the first stock map
+    /// read that has them.
+    pub(crate) fn pick_carried_materials(&mut self) -> Result<()> {
+        let mut want: BTreeSet<String> = self.carried_materials.iter().cloned().collect();
+        for &e in self.root.assets.iter() {
+            if let Some(a) = entry_asset(self.st, e).filter(|&a| self.st.is_struct(Some(a)))
+                && entry_type(self.st, e) == "material"
+            {
+                want.remove(&name(self.st, a).unwrap_or_default().to_ascii_lowercase());
+            }
+        }
+        for f in self.refs.clone() {
+            for &i in self.picked.get(&f.id).into_iter().flatten() {
+                if let Some(a) = f.tree.assets.get(i).and_then(|&e| entry_asset(self.st, e))
+                    && self.st.is_struct(Some(a))
+                {
+                    want.remove(&name(self.st, a).unwrap_or_default().to_ascii_lowercase());
+                }
+            }
+        }
+        if want.is_empty() {
+            return Ok(());
+        }
+        for f in self.refs.clone() {
+            if !f.base.starts_with("mp_") || f.base.ends_with("_load") {
+                continue;
+            }
+            let mut names: BTreeSet<(String, String)> = BTreeSet::new();
+            for &e in &f.tree.assets {
+                if let Some(a) = entry_asset(self.st, e).filter(|&a| self.st.is_struct(Some(a)))
+                    && entry_type(self.st, e) == "material"
+                    && let Some(n) = name(self.st, a)
+                    && want.contains(&n.to_ascii_lowercase())
+                {
+                    names.insert(("material".to_string(), n));
+                }
+            }
+            if names.len() == want.len() {
+                let some: Vec<String> = want.iter().take(6).cloned().collect();
+                self.say(&format!(
+                    "  menu pictures every stock map carries: {} from {} ({}{})",
+                    want.len(),
+                    paths::file_name(&f.path),
+                    joined(&some, usize::MAX, ""),
+                    if want.len() > 6 { " ..." } else { "" }
+                ))?;
+                return self.pick(&f, &names);
+            }
+        }
+        self.warn("no stock map read has every menu picture all stock maps carry")
+    }
+
     /// Copies in what the map's two teams need and sets them in its script; returns the
     /// teams used.
     pub(crate) fn add_teams(&mut self, wanted: &Teams) -> Result<Teams> {
@@ -661,6 +770,7 @@ impl Porter<'_> {
             }
             self.pick(&d.file, &names)?;
         }
+        self.pick_carried_materials()?;
         for d in &used {
             self.copy_picked(&d.file)?;
         }
@@ -698,5 +808,22 @@ impl Porter<'_> {
             paths::file_name(&axis.file.path)
         ))?;
         Ok(Teams { allies: allies.team.team.to_string(), axis: axis.team.team.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arena_names_the_teams_the_map_has() {
+        let teams = Teams { allies: "socom_141_desert".to_string(), axis: "militia".to_string() };
+        let t = b"{\r\n\tmap \"mp_a\"\n longname \"A  B\"\n allieschar \"delta_multicam\"\n axischar opfor_x\n}\n{ map \"mp_b\" allieschar \"us_army\" }\n";
+        let want = b"{\r\n\tmap \"mp_a\"\n longname \"A  B\"\n allieschar \"socom_141_desert\"\n axischar militia\n}\n{ map \"mp_b\" allieschar \"us_army\" }\n";
+        assert_eq!(arena_with_teams(t, "MP_A", &teams), want);
+        assert_eq!(arena_with_teams(b"{ map", "mp_a", &teams), b"{ map");
+        let commented = arena_with_teams(b"{ // Delta team\n map \"mp_a\"\n allieschar \"x\" }", "mp_a", &teams);
+        let want = format!("{{ // Delta team\n map \"mp_a\"\n allieschar \"{}\" }}", teams.allies);
+        assert_eq!(commented, want.as_bytes());
     }
 }

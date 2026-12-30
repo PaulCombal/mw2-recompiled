@@ -28,12 +28,14 @@ const IMAGE_SHA256: &str = env!("MW2_IMAGE_SHA256");
 const XEX: &str = "default_mp.xex";
 #[cfg(not(mw2_title_mp))]
 const XEX: &str = "default.xex";
-const GAME_FOLDER: &str = "game";
+pub const GAME_FOLDER: &str = "game";
 #[cfg(windows)]
 const LAUNCHER: &str = "mw2-launcher.exe";
 #[cfg(not(windows))]
 const LAUNCHER: &str = "mw2-launcher";
 const LAUNCH_DATA_VARIABLE: &CStr = c"MW2_LAUNCH_DATA";
+// The device the launcher has just had this title's shaders compiled for.
+const SHADERS_COMPILED_FOR: &CStr = c"MW2_SHADERS_COMPILED_FOR";
 
 static PLAYER_START: AtomicBool = AtomicBool::new(false);
 static NEXT_TITLE: Mutex<Option<CString>> = Mutex::new(None);
@@ -51,6 +53,14 @@ pub fn folder(argc: i32) -> PathBuf {
 
 fn executable_folder() -> PathBuf {
     std::env::current_exe().ok().and_then(|path| Some(path.parent()?.to_path_buf())).unwrap_or_default()
+}
+
+/// Everything a player's copy keeps -- game/, saves/, cache/ -- is beside the executable.
+pub fn enter_executable_folder() {
+    let folder = executable_folder();
+    if !folder.as_os_str().is_empty() {
+        let _ = std::env::set_current_dir(folder);
+    }
 }
 
 fn show_error(text: &str) {
@@ -106,11 +116,7 @@ fn load_installed() -> Option<Vec<u8>> {
 pub fn prepare(exit_code: &mut i32) -> Option<Vec<u8>> {
     *exit_code = 1;
     PLAYER_START.store(true, Ordering::Relaxed);
-    // Everything a player's copy keeps -- game/, saves/ -- is beside the executable.
-    let folder = executable_folder();
-    if !folder.as_os_str().is_empty() {
-        let _ = std::env::set_current_dir(folder);
-    }
+    enter_executable_folder();
 
     if let Some(image) = load_installed() {
         return Some(image);
@@ -187,7 +193,7 @@ pub fn compile_shaders(device: &CStr, why: &CStr) -> bool {
     let shown = why.to_string_lossy();
     // The launcher names the device it compiled for in the game it starts after a pass
     // (launcher/src/window.rs).
-    if env::text(c"MW2_SHADERS_COMPILED_FOR") == Some(device) {
+    if env::text(SHADERS_COMPILED_FOR) == Some(device) {
         show_error(&format!(
             "The shaders the launcher has just compiled do not fit this game: {shown}\n\nThe game starts anyway, and \
              compiles shaders as it meets them, which stutters. Please report this (REPORT A BUG in the launcher)."
@@ -247,8 +253,9 @@ pub fn start_next_title() {
     let hex: String = launch_data().iter().map(|byte| format!("{byte:02x}")).collect();
     let hex = c_text(hex);
     let data = (!hex.is_empty()).then_some(hex.as_c_str());
-    // It writes on in this run's log, where there is one (run.rs).
-    let changes = [(LAUNCH_DATA_VARIABLE, data), (c"MW2_LOG_APPEND", Some(c"1"))];
+    // It writes on in this run's log, where there is one (run.rs). The launcher compiled
+    // this title's shaders, if it did, and not the other's, which has its own look.
+    let changes = [(LAUNCH_DATA_VARIABLE, data), (c"MW2_LOG_APPEND", Some(c"1")), (SHADERS_COMPILED_FOR, None)];
     let path = c_path(&file);
     match spawn::start(&[&path], Some(&changes)) {
         Ok(()) => log_info!("started %s", path.as_c_str()),

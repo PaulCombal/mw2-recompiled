@@ -432,9 +432,46 @@ struct ReadState {
 /// Where a Ref into an object of another layout points once converted.
 pub type MapRel = dyn Fn(&crate::tree::Ref) -> Result<i64>;
 
+/// The vertex declaration types the 360 game makes a declaration of from a pass's stream
+/// routing (sub_823EA570 in the multiplayer, its table at 8206F550), each as the sources
+/// it has no element for, a bit a source: a routing that reads one gets none of that type.
+const LACKING: [u16; 15] =
+    [0x1F0, 0x1E0, 0x1E0, 0x1C0, 0x140, 0x1C0, 0x140, 0x040, 0x180, 0x100, 0, 0x180, 0x100, 0, 0x1FA];
+
+/// The most the 360 game takes from the callback block for what it reads at once: `raw`,
+/// of type `t`. The file carries no data for the block: the game fills it as it loads,
+/// from a bump allocator (sub_821DD038) that checks no end, so a block too small is
+/// written past, over the pictures that follow it. It takes 4 bytes per material texture,
+/// 4 per model surface, 16 per sound alias's file, and for each vertex declaration
+/// (MaterialVertexDeclaration) an object of 56 bytes and 12 an element, aligned to 16, of
+/// each type that has every source it reads. By this count the stock files' own sizes
+/// come out, but for the alignment.
+fn taken_at_load(t: Ty, raw: &[u8]) -> u64 {
+    let number = |member: &str| {
+        let m = t.members().iter().find(|m| m.name == member);
+        m.and_then(|m| raw.get(m.offset as usize..)?.get(..m.size as usize).map(|b| load(b, m.size, true)))
+    };
+    match t.name() {
+        "Material" => 4 * number("textureCount").unwrap_or(0),
+        "XModel" => 4 * number("numsurfs").unwrap_or(0),
+        "SoundFile" => 16,
+        "MaterialVertexDeclaration" => {
+            let count = usize::from(raw.first().copied().unwrap_or(0));
+            let sources = || raw.iter().skip(4).step_by(2).take(count);
+            let has = |lacking: u16| sources().all(|&s| lacking.checked_shr(u32::from(s)).unwrap_or(0) & 1 == 0);
+            let made = LACKING.iter().filter(|&&lacking| has(lacking)).count() as u64;
+            // (12: what aligning the first can skip.)
+            if made == 0 { 0 } else { 12 + made * (56 + 12 * count as u64).next_multiple_of(16) }
+        }
+        _ => 0,
+    }
+}
+
 /// What writing keeps as it goes.
 #[derive(Default)]
 struct WriteState<'a> {
+    // What the 360 game takes from the callback block as it loads the zone.
+    callback: u64,
     tree: Option<&'a Tree>,
     map_rel: Option<&'a MapRel>,
     dedupe: bool,
@@ -1942,13 +1979,16 @@ impl Walk<'_> {
     // Where an alias's target is now. A target written after the pointer (a struct's
     // pointers stream before what they point at) keeps its value here and gets the real
     // one in alias, when the walk reaches the pointer.
-    fn ref_value(&self, r: NodeId, strict: bool) -> Result<u32> {
+    fn ref_value(&mut self, r: NodeId, strict: bool) -> Result<u32> {
         let x = self.st.reference(r);
         let target = x.target.ok_or_else(|| Error::new("a pointer points at something that isn't in the file"))?;
         let Some(at) = self.w.loc.get(&target) else {
             if strict {
+                let asset = self.st.as_slot(Some(target)).map_or(Some(target), |s| s.asset);
+                let what = asset.and_then(|a| query::name(self.st, a));
                 return Err(Error::new(format!(
-                    "a pointer refers to something before it is written, at {}",
+                    "a pointer refers to {} before it is written, at {}",
+                    what.as_deref().unwrap_or("something"),
                     self.path_text()
                 )));
             }
@@ -2162,7 +2202,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn ptr_raw(&self, pl: NodeId, i: usize) -> Result<u32> {
+    fn ptr_raw(&mut self, pl: NodeId, i: usize) -> Result<u32> {
         let p = self.st.ptr_list(pl);
         let c = p.items[i];
         if self.st.is_ref(c) {
@@ -2182,7 +2222,7 @@ impl Walk<'_> {
             let tree = self.w.tree.ok_or_else(|| Error::new("no tree to write"))?;
             let mut out = vec![0u8; 8 * tree.assets.len()];
             for (i, &e) in tree.assets.iter().enumerate() {
-                let entry = self.st.entry(e);
+                let entry = self.st.entry(e).clone();
                 let p = if self.st.is_ref(entry.asset) {
                     self.ref_value(entry.asset.unwrap(), false)?
                 } else if entry.asset.is_none() {
@@ -2297,6 +2337,11 @@ impl Walk<'_> {
             data.b = vec![0; n];
         } else {
             data.b = self.encode(o, n, desc)?;
+            if self.big
+                && let Some(t) = desc.t
+            {
+                self.w.callback += taken_at_load(t.unwrapped(), &data.b);
+            }
             if desc.kind != DescKind::String && data.b.len() != n {
                 return Err(Error::new(format!(
                     "wrote {} bytes, expected {n} (at {})",
@@ -2642,6 +2687,9 @@ impl Walk<'_> {
             for b in [TEMP as usize, CALLBACK as usize] {
                 hdr[2 + b] = hdr[2 + b].max(load(&h[8 + 4 * b..], 4, big) as u32);
             }
+        } else {
+            let size = &mut hdr[2 + CALLBACK as usize];
+            *size = (*size).max(self.w.callback as u32);
         }
         for (k, &v) in hdr.iter().enumerate() {
             store(&mut self.zone[4 * k..], 4, u64::from(v), big);

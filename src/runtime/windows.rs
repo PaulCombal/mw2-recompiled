@@ -193,6 +193,9 @@ unsafe extern "system" {
     pub fn SetEnvironmentVariableA(name: *const c_char, value: *const c_char) -> c_int;
     pub fn GetEnvironmentStringsA() -> *mut c_char;
     pub fn FreeEnvironmentStringsA(block: *mut c_char) -> c_int;
+    pub fn RegisterRawInputDevices(devices: *const RawInputDevice, count: u32, size: u32) -> c_int;
+    pub fn GetRawInputData(input: Handle, command: u32, data: *mut c_void, size: *mut u32, header_size: u32) -> u32;
+    pub fn DefWindowProcW(window: Handle, message: u32, word: usize, long: isize) -> isize;
     pub fn WideCharToMultiByte(
         page: u32,
         flags: u32,
@@ -216,6 +219,54 @@ pub struct SystemTime {
     pub minute: u16,
     pub second: u16,
     pub milliseconds: u16,
+}
+
+pub const WM_INPUT: u32 = 0x00FF;
+pub const RID_INPUT: u32 = 0x1000_0003;
+pub const RAW_INPUT_KEYBOARD: u32 = 1;
+pub const RI_KEY_BREAK: u16 = 1;
+pub const HID_USAGE_PAGE_GENERIC: u16 = 1;
+pub const HID_USAGE_GENERIC_KEYBOARD: u16 = 6;
+
+/// MSG, up to what is read of it.
+#[repr(C)]
+pub struct Message {
+    pub window: Handle,
+    pub message: u32,
+    pub word: usize,
+    pub long: isize,
+}
+
+#[repr(C)]
+pub struct RawInputDevice {
+    pub page: u16,
+    pub usage: u16,
+    pub flags: u32,
+    pub window: Handle,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct RawInputHeader {
+    pub kind: u32,
+    pub size: u32,
+    pub device: usize,
+    pub word: usize,
+}
+
+/// RAWINPUT as a keyboard fills it, with the room the system asks for one: its union is as
+/// large as the mouse's, 24 bytes.
+#[repr(C)]
+#[derive(Default)]
+pub struct RawInputKeyboard {
+    pub header: RawInputHeader,
+    pub scan: u16,
+    pub flags: u16,
+    pub reserved: u16,
+    pub key: u16,
+    pub message: u32,
+    pub extra: u32,
+    pub rest: [u32; 2],
 }
 
 // Sign-extended, as the SDK has them on x64.

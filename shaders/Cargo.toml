@@ -1,9 +1,8 @@
-# What the game and the launcher share to build their shaders the same way: the
-# shader translator, the Vulkan device and pipeline layout every translated shader is
-# built against, a shader's pipeline library, and the marker the launcher's compile
-# pass leaves for the game. A driver finds a shader in the pipeline cache the launcher
-# filled only when the game asks for exactly what the launcher compiled, so both build
-# them here (docs/shaders.md).
+# What the game and its compile pass (src/runtime/compile_shaders.rs) share to build their shaders the same
+# way: the shader translator, the Vulkan device and pipeline layout every translated
+# shader is built against, a shader's pipeline library, and the marker the pass leaves for
+# the game. A driver finds a shader in the pipeline cache the pass filled only when the
+# game asks for exactly what the pass compiled, so both build them here (docs/shaders.md).
 [package]
 name = "mw2-shaders"
 version = "0.0.0"

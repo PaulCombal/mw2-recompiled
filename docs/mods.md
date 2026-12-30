@@ -119,7 +119,7 @@ not changed, and its texts stay as they were written. Two things of its header a
 - its language mark, by which the loader also finds the table of the pictures it streams;
 - where those pictures are. The discs' picture archives (`imagefile<n>.pak`) are the same
   but for one picture of `imagefile3.pak`, at byte 6252633, whose size is each language's:
-  the archive has 11832561 bytes on the USA/Europe disc, 11832550 on the French, 11832542
+  the archive has 11832561 bytes on the USA/Europe disc, 11832550 on the French, 11832552 on the German, 11832542
   on the Italian and the Spanish. What follows that picture is moved by the difference, unless it
   already is where a file of the game's disc has a picture: the map converter used to mark
   every map English, whatever the disc it was made from.
@@ -141,7 +141,7 @@ are loaded from the title update instead.
 ### Shaders
 
 A mod's fastfiles carry shaders, which must be compiled before the game starts like the
-game's own ([shaders.md](shaders.md)). The launcher's compile pass reads the fastfiles of
+game's own ([shaders.md](shaders.md)). The compile pass reads the fastfiles of
 the mods `MW2_MODS` names after the game's, and the marker that says the cache is complete
 lists them (`file mods/<mod>/<name>`, `shaders/src/marker.rs`, `game_files` and
 `mod_folders`) -- every mod named, for either game, since the cache holds both games' shaders, so a mod turned on, off or changed sends the launcher through the pass

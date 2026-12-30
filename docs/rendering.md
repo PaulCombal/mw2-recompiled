@@ -57,8 +57,7 @@ for there being a depth attachment. The `D24S8` surfaces' format is
 `D24_UNORM_S8_UINT` where it can be drawn into; the float format is
 `D32_SFLOAT_S8_UINT` where it can be drawn into, else the `D24S8` surfaces'
 (`shaders/src/shader_build.rs`, shared with the launcher). Sampling is asked of each use: a
-depth resolve's copy, and the drawn depth resolve's view, are made only where the
-format can be sampled. With no depth format the renderer does not start: it
+depth resolve's copy is made only where the format can be sampled. With no depth format the renderer does not start: it
 then draws nothing and the run goes on, shutdown still destroying what it made.
 
 What the renderer does where a format lacks a feature (`format_support.rs`,
@@ -412,8 +411,7 @@ destination address, and a texture fetch of that address binds the image.
 A resolve does not end the submission unless the slot's arena share is half used.
 
 The targets are `src/runtime/gpu/vulkan/renderer_targets.rs` (the images, their
-twins, the clears, the passes, the depth resolve by a draw or by a rendering
-instance, and the multisampling decisions), the resolves and the swap
+twins, the clears, the passes, the depth resolve, and the multisampling decisions), the resolves and the swap
 `renderer_resolve.rs`, the display colour table `display_table.rs` and the
 renderer's own shaders `spirv_builtin.rs` (outside the shader-build hash); they
 reach the rest of the renderer through a `Frame` trait (the frame, the pass, the
@@ -637,22 +635,23 @@ supports for colour, depth and stencil. Multisampling needs Vulkan 1.2 and a
 A multisampled image cannot be blitted or copied, so every read of one is a
 resolve. Colour goes through `vkCmdResolveImage`, which averages as the console
 does. Depth takes sample 0, because an averaged depth describes a surface
-nothing was drawn at. It is copied by a draw over the rectangle whose fragment
-shader fetches the first sample and writes it as its depth, as Xenia reads
-multisampled surfaces with a shader. Where the device cannot sample a
-multisampled depth image of both formats at the counts in use, an empty
-rendering instance resolves it with `SAMPLE_ZERO`, the stencil too though
-nothing reads it: Intel's Windows driver, asked to resolve the depth alone (a
-stencil resolve of `NONE`, which `independentResolveNone` allows), resolves
-nothing, and the depth of field then blurs the whole screen when aiming. The
-draw is preferred where it can be made, because the stencil resolve costs GPU
-time ([performance.md](performance.md)). Both resolve straight into
-the resolve's image, which for depth must be an attachment as well. The resolve
-writes where the rectangle sits in its surface. So a depth resolve goes through
-a single-sampled **twin** of the surface, and is copied from there, in two
-cases: when it lands lower in its image, and when the image is not yet an
-attachment but already holds an earlier resolve of the frame. The target dumps
-use the twin too. Sample positions are Vulkan's standard ones.
+nothing was drawn at. An empty rendering instance resolves it with
+`SAMPLE_ZERO`, the stencil too though nothing reads it: Intel's Windows driver,
+asked to resolve the depth alone (a stencil resolve of `NONE`, which
+`independentResolveNone` allows), resolves nothing, and the depth of field then
+blurs the whole screen when aiming. A draw whose fragment shader fetches the
+first sample, as Xenia reads multisampled surfaces, costs a little less
+([performance.md](performance.md)) but is wrong on AMD's Windows driver
+(26.12.1, RX 6600): from a depth image of 2 samples, 1024x1024 or larger (never
+at 256x256, at 512x512 in some programs and not in others), it fetches 4 rows
+of every 8 wrong, and smoke, which fades by that depth, has horizontal bars
+across it. Both resolve straight into the resolve's image, which for depth must
+be an attachment as well. The resolve writes where the rectangle sits in its
+surface. So a depth resolve goes through a single-sampled **twin** of the
+surface, and is copied from there, in two cases: when it lands lower in its
+image, and when the image is not yet an attachment but already holds an earlier
+resolve of the frame. The target dumps use the twin too. Sample positions are
+Vulkan's standard ones.
 
 ## Anisotropic filtering
 
@@ -890,7 +889,7 @@ On the console a shader is ready as soon as it is loaded. With
   (vertex). Its seventh word locates `{offset in program, byte length}`, which
   gives exactly the bytes the stream later `IM_LOAD`s. Workers compile each
   shader as a pre-rasterisation or fragment-shader library, built by
-  `shaders/src/shader_build.rs`, which the launcher's compile pass shares.
+  `shaders/src/shader_build.rs`, which the compile pass shares.
 - A vertex shader is handed over once D3D has bound it, not when it is made.
   Its fetches name no format until the title binds it to a vertex declaration
   (`IDirect3DVertexShader9::Bind`), and D3D rewrites them in place: fetch
@@ -936,13 +935,30 @@ pipelines are built on a device that has pipeline libraries.
 The workers compile a level's shaders as it loads, but a driver with a cold
 cache is slow to compile a shader, and a level has thousands. So
 a player's copy is played only with every shader of the game already in the
-pipeline cache it starts with, `cache/pipelines.bin`, or
-`cache/pipelines-scaled.bin` when anything is drawn larger than the title's
-sizes (the translated code differs). Up to v0.9.6 they were in `shaders/`; the
-first run of a later release moves them, and their markers, to `cache/`
-(`shader_build::move_former_cache`). The launcher fills it
-(`launcher/src/precompile.rs`, `mw2-launcher --compile-shaders` from a terminal):
+pipeline cache it starts with, in `cache/`: `pipelines-sp.bin` for the
+campaign, `pipelines-mp.bin` for the multiplayer, and `pipelines-sp-scaled.bin`
+and `pipelines-mp-scaled.bin` when anything is drawn larger than the title's
+sizes (the translated code differs). The compile pass
+(`src/runtime/compile_shaders.rs`) fills it:
 
+- **Who runs it.** Each game, for itself: the launcher starts it with
+  `--compile-shaders`, in which it opens no window and runs nothing of the
+  title. A driver may find a compiled shader
+  only for the program that had it compiled. AMD's on Windows does: what it
+  looks a shader up by takes in the executable's file name, whatever folder it
+  is in, so a cache filled by `mw2-launcher.exe` loads in `mw2-mp.exe` and
+  holds nothing it finds. Vulkan has no setting for that, and says of it only
+  what `VK_EXT_pipeline_creation_feedback` tells of a shader once built. How
+  the pass goes and what it came to are lines on the game's standard output
+  (`shaders/src/pass.rs`); the launcher closing its standard input, or
+  ending, stops it. `mw2-launcher --compile-shaders` runs both games' from a
+  terminal.
+- **The other game's cache.** A game with no cache of its own to start from
+  tries the other's, when that was made for the same code, device, driver and
+  scale: 64 shaders are looked up in it, and from a quarter found it is kept,
+  so only what the other game does not draw with is compiled. Otherwise the
+  pass starts empty. The caches hold the disc's 7,961 shaders the multiplayer
+  draws with and the campaign's 13,915, of which 6,848 are both's.
 - **The list.** The zone crate (`zone/`) walks the fastfiles in `game/` the
   way the game's loader streams it, using the OpenAssetTools zone definitions
   in `zone/defs/`. Every pixel shader is listed as it is loaded. Every
@@ -955,42 +971,57 @@ first run of a later release moves them, and their markers, to `cache/`
   `vertexShader`, which `sub_821BBC08` loads alone. Those stay as made and are
   never drawn. The executables add D3D's own shaders, the ones sent with
   `IM_LOAD_IMMEDIATE` and the image pool's memory move, bound to the
-  declaration the title made for it. The list is 15,044 shaders. The
-  fastfiles are the disc's and the update's, by name, unless custom maps are
-  on (`MW2_CUSTOM_MAPS`): then every one in `game/`, as the multiplayer loads
-  them then. Then the map packs' in `dlc/` (`marker::dlc_folders`,
-  [saves.md](saves.md#downloadable-content)): 16,090 with both, and the mods'.
+  declaration the title made for it. The fastfiles are those the game loads
+  (`marker::game_files`): of the disc's and the update's, by name, the
+  multiplayer's are its maps (`mp_...`) and the ones named `..._mp`, and the
+  campaign's the rest. The multiplayer's are also the custom maps in `game/`
+  when they are on (`MW2_CUSTOM_MAPS`), and the map packs' in `dlc/`
+  (`marker::dlc_folders`, [saves.md](saves.md#downloadable-content)). Each
+  game's are also those of the mods on for it.
 - **The build.** Each one is translated and compiled on every core as the
   game would (`shader_build::build`): same translator, layout, depth format and
   scale, on the device the game's window would draw on. The pass reuses the
   last cache when only the game's files changed.
-- **The marker.** `cache/compiled.txt` (`compiled-scaled.txt` beside the
-  scaled cache) is written last, after the cache is in place. Both files are written beside their place and renamed over it. The
-  marker records what the cache was made for:
+- **The marker.** `cache/compiled-sp.txt` or `compiled-mp.txt`
+  (`compiled-sp-scaled.txt`, `compiled-mp-scaled.txt` beside the scaled caches)
+  is written last, after the cache is in place. Both files are written beside
+  their place and renamed over it. A pass starts by writing the marker without
+  its last line, the count of shaders: no game takes that for a pass done, and
+  the next pass reads from it what the cache was being filled for, so one
+  stopped part way is gone on from and not started over. The marker records
+  what the cache was made for:
   - the build of the shader code: `MW2_SHADER_BUILD`, a SHA-256 `shaders/build.rs`
     takes of the shaders crate's, the compile pass's and the reader's sources;
   - the device (`deviceUUID`), its driver version and `pipelineCacheUUID`;
   - the resolution scale;
-  - each fastfile's and executable's name, size and time.
+  - the name, size and time of each fastfile the game loads and of its
+    executable.
 
   A change to any of these means the cache does not hold what the game will
   build. Each scale keeps its pair, so a player who changes the resolution and
   goes back finds the first still compiled; a pass removes the other scale's
-  pair only when the code, the device or the driver changed.
+  pair only when the code, the device or the driver changed. The pass also
+  removes the caches of releases that kept one for both games
+  (`shader_build::remove_former_caches`).
 - **The gates.** The launcher checks the marker before PLAY and REPORT A BUG,
-  and runs the pass again first when it does not fit; it also runs the pass
-  after an install. The game checks the marker on a player start, once the
+  and runs the game's pass again first when it does not fit; after an install,
+  and before REPORT A BUG, whose run may go on in the other game, it runs both
+  games'. The game checks the marker on a player start, once the
   renderer has settled its device and scale and before the title runs. If it
   does not fit, the game starts `mw2-launcher --play <title> --device <id>` and
   ends, without writing its own cache over the launcher's. The cache is read
   only then, once the scale that names it is known. Its window is made
   hidden and shown only after this check (`show_window`), so a start that
-  hands over shows nothing. The launcher then
-  compiles for that device and starts the game, naming the device in
-  `MW2_SHADERS_COMPILED_FOR`. A game that still finds no fit after that says so
+  hands over shows nothing. The launcher then has
+  them compiled for that device and starts the game, naming the device in
+  `MW2_SHADERS_COMPILED_FOR`, which a game that starts the other leaves out. A game that still finds no fit after that says so
   and plays on. Development runs are not gated.
 - **The check.** `VK_EXT_pipeline_creation_feedback` says, for each library,
-  whether it came out of the cache. The run's log and its bug report count the
+  whether it came out of the cache. The pass ends by reading back the file it
+  wrote and looking 64 shaders up in it; the marker's last line keeps how many
+  were found, and the run's log says it ("64 of 64 looked up were in the
+  cache"). Fewer is a driver that does not keep what it compiles, or does not
+  find it. The run's log and its bug report count the
   ones that did not ("N of them not in the launcher's"). That count should be
   0.
 
@@ -1081,8 +1112,7 @@ for), an occlusion query's count is waited for, the shaders are built at their
 first draw with no workers and no optimised links, every doomed texture is
 destroyed at once, and neither `gpu_time` nor the pass timing runs.
 
-**Forced fallbacks**, read once when the renderer starts: the depth resolve by
-a rendering instance, one call a draw, pipeline libraries refused as by the
+**Forced fallbacks**, read once when the renderer starts: one call a draw, pipeline libraries refused as by the
 driver, and formats without the features the device gives them
 ([switches.md](switches.md#checking-the-renderer)).
 

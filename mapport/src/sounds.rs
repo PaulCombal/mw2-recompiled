@@ -103,8 +103,9 @@ enum Source {
 }
 
 impl Porter<'_> {
-    /// An alias list entry for each sound the map's destructibles need and lack: only its
-    /// name, which stock_sounds fills from the stock file.
+    /// An alias list entry for each sound the map's destructibles need and lack, and for
+    /// each every stock map carries: only its name (the stock alias's own spelling), which
+    /// stock_sounds fills from the stock file.
     pub(crate) fn add_destructible_aliases(&mut self) -> Result<()> {
         let mut have: BTreeSet<String> = BTreeSet::new();
         let assets = self.root.assets.clone();
@@ -122,9 +123,19 @@ impl Porter<'_> {
             .ok_or_else(|| Error::new("no type snd_alias_list_t"))?;
         let mut made: Vec<NodeId> = Vec::new();
         let mut names: Vec<String> = Vec::new();
-        for name in self.destructible_aliases.clone() {
-            if have.contains(&name.to_ascii_lowercase()) || !self.stock_aliases.has(&name) {
+        let mut carried = 0;
+        let spelled: HashMap<String, String> =
+            self.stock_aliases.iter().map(|(k, _)| (k.to_ascii_lowercase(), k.clone())).collect();
+        let destructible = self.destructible_aliases.len();
+        let wanted: Vec<String> =
+            self.destructible_aliases.iter().chain(self.carried_aliases.iter()).cloned().collect();
+        for (i, name) in wanted.into_iter().enumerate() {
+            let Some(name) = spelled.get(&name.to_ascii_lowercase()).cloned() else { continue };
+            if have.contains(&name.to_ascii_lowercase()) {
                 continue;
+            }
+            if i >= destructible {
+                carried += 1;
             }
             let d = self.st.zero(Ty::new(p, info.ctype), false);
             self.st.st_mut(d).asset = info.name.as_str();
@@ -132,15 +143,20 @@ impl Porter<'_> {
             self.st.set_child(d, "aliasName", Some(s));
             made.push(self.st.make_entry("sound", Some(d)));
             have.insert(name.to_ascii_lowercase());
-            names.push(name);
+            if i < destructible {
+                names.push(name);
+            }
         }
-        let count = made.len();
+        let count = names.len();
         self.root.assets.splice(0..0, made);
         if count != 0 {
             self.say(&format!(
                 "  {count} destructible sounds added from the stock 360 files ({})",
                 joined(&names, usize::MAX, "")
             ))?;
+        }
+        if carried != 0 {
+            self.say(&format!("  {carried} sounds every stock map carries added from the stock 360 files"))?;
         }
         Ok(())
     }
@@ -353,7 +369,7 @@ impl Porter<'_> {
             self.warn(&format!("encoded sounds reached {ENCODED_SOUND_BUDGET_MB} MB: the rest stay silent"))?;
         }
         if self.compressed_sounds {
-            self.warn("some sounds are .mp3 or compressed .wav files, which aren't decoded: they stay silent")?;
+            self.warn("some sounds are in a format that isn't decoded (ADPCM, 8-bit or float .wav files, Ogg, FLAC): they stay silent")?;
         }
         if !self.no_audio.is_empty() {
             self.say(&format!(
@@ -577,7 +593,12 @@ impl Porter<'_> {
                 }
             }
             let no_file = || Error::new("a sound alias head without its sound file");
-            let sf = st.child(h, "soundFile").filter(|&f| st.is_struct(Some(f))).ok_or_else(no_file)?;
+            // The sound file, or the list of one a stock zone holds for its language.
+            let mut sf = st.child(h, "soundFile");
+            if let Some(list) = st.as_array(sf) {
+                sf = list.items.first().copied().flatten();
+            }
+            let sf = sf.filter(|&f| st.is_struct(Some(f))).ok_or_else(no_file)?;
             let u = embedded(st, sf, "u").ok_or_else(no_file)?;
             let (resident, first) = {
                 let sound = self.encoded.get(key).ok_or_else(|| Error::new("a sound not encoded"))?;

@@ -257,8 +257,8 @@ in `shaders/`, a member of the workspace the game's `Cargo.toml` makes: the shad
 translator (`shaders/src/shader/`), the device the renderer draws on, its features and
 limits, the pipeline layout and the pipeline cache (`pipeline.rs`), a shader's module
 and pipeline library and the state every pipeline starts from (`shader_build.rs`), and
-the marker the launcher's compile pass leaves (`marker.rs`). The game and the
-launcher's compile pass call it directly, so both build every shader the same way. The
+the marker the compile pass leaves (`marker.rs`). The game and the
+compile pass call it directly, so both build every shader the same way. The
 crate's log lines go to the game's log (`mw2_shaders::set_log`). The GPU
 capture is `src/runtime/gpu/stream_capture.rs` (diagnostics).
 
@@ -269,8 +269,8 @@ ash's build script would add to the link, so the game links the system's loader.
 
 Whatever decides the shaders' SPIR-V is part of the shader build's hash
 ([shaders.md](shaders.md)): every `*.rs` under `shaders/src/` is in
-`shaders/build.rs`'s list, beside the launcher's compile pass and its zone reader.
-Built-in shaders (the backdrop, the display table, the drawn resolve) are made
+`shaders/build.rs`'s list, beside the compile pass and its zone reader.
+Built-in shaders (the backdrop, the display table) are made
 outside that folder, so they do not change the hash.
 
 ### Title update 6
@@ -374,10 +374,9 @@ See [performance.md](performance.md) for what each optimisation gains and the on
 SDL3, which `sdl3-sys` builds and rustc links, in three fonts from `assets/fonts/`
 included in it, and, for the install, the `install` crate the game reads its
 executable with ([The install crate](#the-install-crate)), whose patcher applies
-the title update. For the compile pass it has the zone crate, which reads the game's
-shaders out of its files ([The zone crate](#the-zone-crate)), and the shaders crate
-the game builds its shaders with (`shaders/`); for the custom maps, the map converter
-([The map converter](#the-map-converter)).
+the title update; and, for the custom maps, the map converter
+([The map converter](#the-map-converter)). It has the shaders compiled by starting the
+game for that ([rendering.md](rendering.md#every-shader-compiled-before-play)).
 
 It is a cargo binary of the workspace (`launcher/Cargo.toml`), all Rust, which `cargo
 xtask build` builds with the game's features (`diagnostics`, or none for `--release`) and
@@ -417,7 +416,7 @@ README's banner, tiles and headings into `docs/images/readme/`.
 | `src/catalogue.rs` | the curated mods BROWSE lists: the list downloaded and read, a mod's `mod.toml`, a mod installed with its SHA-256 checked ([mods.md](mods.md#curated-mods)) |
 | `src/dlc.rs` | the map packs: a package of the title's downloadable content, or a zip holding it, checked and taken out into `dlc/`, listed, removed ([saves.md](saves.md#downloadable-content)) |
 | `src/maps.rs` | custom maps: listed, added (a PC map converted, a 360 one checked, copied, a picture made from the `.iwd`), put in or out of the game, removed ([gameplay.md](gameplay.md)); the PC game's folder, Steam's copy found |
-| `src/precompile.rs` | every shader of the game compiled before it is played ([rendering.md](rendering.md#every-shader-compiled-before-play)), read out by the zone crate and built on the shaders crate, on threads of its own; its log |
+| `src/precompile.rs` | every shader of a game compiled before it is played ([rendering.md](rendering.md#every-shader-compiled-before-play)): that game started for its compile pass, its progress and result read over a pipe |
 | `src/setup.rs` | the install: checks the disc, gets the update, patches the executables, copies the files, on the `install` crate; the progress a job reports to the window (`Progress`) |
 | `src/download.rs` | one file over HTTPS: `URLDownloadToFileW` (urlmon) on Windows, the `curl` program elsewhere, or `wget` where curl is not installed; the install's and the self-update's |
 | `src/update.rs` | the self-update: looks for a newer release and puts it in place of the running programs; its progress to the same `Progress` as the install's |
@@ -436,11 +435,13 @@ README's banner, tiles and headings into `docs/images/readme/`.
 An install (`src/setup.rs`), in order: the disc's two executables are read and
 their images checked against the known disc's, by the SHA-256 the launcher's
 `build.rs` takes of `mw2/tu0/*.pe` and, for what the update makes, `mw2/*.pe`; the disc is told by the media id in their
-headers (USA/Europe `2C8C0267`, France `2BC527C6`, Italy `6F02EF28`,
+headers (USA/Europe `2C8C0267`, France `2BC527C6`, Germany `4BA1F097`, Italy `6F02EF28`,
 Spain `11D15B16`), and each has its own title update 6: the same patches to the
-code, with fastfiles in the disc's language.
+code, with fastfiles in the disc's language. The German disc's scripts are the
+others' but for the airport level ("No Russian"), where killing a civilian fails
+the mission (`maps/_friendlyfire.gsc` in `common.ff`, `maps/airport_code.gsc`).
 A fastfile's header carries a mask of its languages (`1 << language`: English
-`0x01`, French `0x02`, Italian `0x08`, Spanish `0x10`); the first the title
+`0x01`, French `0x02`, German `0x04`, Italian `0x08`, Spanish `0x10`); the first the title
 loads sets the game's language (`loc_language`), and a later one sharing no
 language with it ends the run with "Language mismatch on download content", so
 one disc's update cannot go with another. A mod's file and a custom map are read
@@ -558,16 +559,15 @@ Steam's, which the launcher does not know, so that card says STEAM PROFILE.
 
     mw2-launcher --compile-shaders
 
-compiles them from a terminal, whether they fit or not, and prints what it
-did. `mw2-launcher --play campaign|multiplayer [--device <id>]` is how the game
+has both games' compiled from a terminal, whether they fit or not, and prints
+what each did. `mw2-launcher --play campaign|multiplayer [--device <id>]` is how the game
 hands over when its shaders do not fit: the window, the compile, then the game.
 
 The shader code's build, `MW2_SHADER_BUILD`, is a SHA-256 that `shaders/build.rs`
 takes of the sources that decide what a compiled shader is: every `*.rs` under
-`shaders/src/`, the compile pass (`launcher/src/precompile.rs`) and the zone
+`shaders/src/`, the compile pass (`src/runtime/compile_shaders.rs`) and the zone
 reader with the definitions it reads (`zone/src/`, and the `.h` and `.txt` of
-`zone/defs/`). The game and the launcher both take it from the crate, so they
-always agree. A change to any of them makes a player's copy compile again.
+`zone/defs/`). A change to any of them makes a player's copy compile again.
 
 ### The zone crate
 
@@ -830,7 +830,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `Cargo.toml`, `build.rs`, `src/` | the executable |
 | `shaders/` | the shaders crate the game and the launcher share ([The renderer](#the-renderer)) |
 | `install/` | what the game, the launcher and `cargo xtask` read the disc, the update and the executables with, and apply the update's patches with ([The install crate](#the-install-crate)); its LZX decoder is LGPL 2.1 and its patcher MIT, see its `NOTICE.md` |
-| `zone/` | the launcher's reader of the game's fastfiles, for the shaders it compiles ([The zone crate](#the-zone-crate)); the zone definitions (`defs/`, `defs_pc/`), GPL v3, see their `NOTICE.md` |
+| `zone/` | the reader of the game's fastfiles, for the shaders the compile pass builds ([The zone crate](#the-zone-crate)); the zone definitions (`defs/`, `defs_pc/`), GPL v3, see their `NOTICE.md` |
 | `mapport/` | the map converter, the launcher's custom maps' ([The map converter](#the-map-converter)); GPL v3, see its `NOTICE.md` |
 | `XenonRecomp-rs/` | the recompiler, a submodule |
 | `cmake/` | SDL's toolchain files for `sdl3-sys`, Linux's and llvm-mingw's |
@@ -872,7 +872,7 @@ It packages `mw2-launcher` with them, and the fonts' licence.
 | `src/runtime/stutters.rs`, `pacing_trace.rs` | the stutter detector and the frame pacing timeline |
 | `src/runtime/report.rs` | `MW2_REPORT=1`: the driver's name and a run's performance summary, for a bug report; the GPU's own busy time comes from `src/runtime/gpu/vulkan/gpu_time.rs` |
 | `src/runtime/crash.rs`, `watchpoint.rs` | the fault handler, the write watchpoint |
-| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), mods' settings (`mods.rs`), scripts and the functions they call (`mod_scripts.rs`, `script_functions.rs`, `bots.rs`, which follow CoD Xe: `NOTICE.md`), the network version (`network_version.rs`, and Spec Ops' co-op's, `coop_version.rs`), and the security fixes ([security.md](security.md)) |
+| `src/hooks/` | hooks into the title: print and error paths (`engine_log.rs`, `com_error.rs`), spin waits (`predicate_waits.rs`), D3D9 (`d3d_hooks.rs`, `shader_preload.rs`, `image_move.rs`), a pass's surface lists drawn in two calls (`draw_stream_resume.rs`), `MW2_FOV` (`field_of_view.rs`), `MW2_ANISOTROPY` (`texture_filtering.rs`), `MW2_RENDER` (`render_size.rs`), custom maps (`unsigned_fastfiles.rs`, `custom_map_list.rs`), mods' settings (`mods.rs`), scripts and the functions they call (`mod_scripts.rs`, `script_functions.rs`, `bots.rs`, which follow CoD Xe: `NOTICE.md`), the network version (`network_version.rs`, and Spec Ops' co-op's, `coop_version.rs`), and the security fixes ([security.md](security.md)) |
 | `src/runtime/gpu/stream_capture.rs`, `src/runtime/gpu_replay.rs` | the GPU capture and its replay (diagnostics) |
 
 ### Tools

@@ -10,7 +10,7 @@
 // - shaders.rs and vertex_binding.rs: every shader of a zone and of an executable, as
 //   the renderer will be handed it, vertex shaders bound as the title binds them.
 //
-// The launcher's compile pass lists the game's shaders with it, so everything in src/
+// The compile pass lists the game's shaders with it, so everything in src/
 // and defs/ is in the shader build id (shaders/build.rs). Nothing here panics on what a
 // file holds: a damaged file is an Error, whose text the launcher shows.
 #![deny(unsafe_code)]

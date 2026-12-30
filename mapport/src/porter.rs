@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::images::read_iwi;
 use crate::num::{load, store, truncate};
 use crate::ordered::{AssetIndex, AssetKey, Ordered};
+use crate::materials::{LIT_DECAL, StockMaterial, drawn_state};
 use crate::port::pool_names;
 use crate::query::{
     self, alias_name, asset_name, deref, deref_struct, each_held, embedded, is_builder_signature, joined, named,
@@ -144,7 +145,13 @@ pub type StockAnims = (Ordered<String, NodeId>, HashMap<NodeId, Rc<StockFile>>);
 pub struct Porter<'a> {
     pub st: &'a mut Store,
     pub breakables: Vec<Breakable>,
+    /// Scripts (raw file names) and the stock file each is taken from, with the
+    /// animations it names.
+    pub carried_scripts: Vec<(String, PathBuf)>,
     pub destructible_aliases: Vec<String>,
+    /// The sounds and pictures every stock map carries that the map lacks (lower case).
+    pub carried_aliases: Vec<String>,
+    pub carried_materials: Vec<String>,
     pub map_name: String,
     pub warnings: Vec<String>,
     /// The PC's rules and the 360's.
@@ -178,16 +185,43 @@ pub struct Porter<'a> {
     pub(crate) stock_aliases: Ordered<String, StockAlias>,
     /// Lower-case picture name -> a stock streamed one.
     pub(crate) stock_streamed: Ordered<String, NodeId>,
+    /// Lower-case material name -> the game's own, from the stock files. Its draw order is
+    /// taken: the game's own material is drawn when the game draws it: a map's copy can
+    /// have an order of its maker's, the sea's that of the glass before it, which it covers.
+    /// Not from solid to see-through or back: the game has less room for the see-through.
+    pub(crate) stock_drawn: BTreeMap<String, StockMaterial>,
+    /// (shader set, constant) -> the value most stock materials with that set have.
+    pub(crate) stock_usual: BTreeMap<(String, [u8; 12]), [u8; 16]>,
+    /// Converted material -> MW2's name for the shader set the PC file gives it.
+    pub(crate) pc_material_sets: HashMap<NodeId, String>,
     /// (gpu format, cube) -> a stock picture.
     pub(crate) templates: BTreeMap<(i32, bool), NodeId>,
     pub(crate) lightmap_templates: Ordered<String, NodeId>,
     /// Shader set name -> a stock material using it.
     pub(crate) material_templates: Ordered<String, NodeId>,
+    /// (shader set name, how it draws its colours) -> a stock material doing so with it.
+    pub(crate) templates_drawing: Ordered<(String, u32), NodeId>,
+    /// The same, and whether it is drawn with the solid things -> such a stock material.
+    pub(crate) templates_ordered: Ordered<(String, u32, bool), NodeId>,
+    /// Name -> the stock shader set materials were given in place of theirs.
+    pub(crate) given_techsets: HashMap<String, NodeId>,
+    /// A shader set -> the name the PC file gives it.
+    pub(crate) pc_techsets: HashMap<NodeId, String>,
+    /// The PC shader sets materials had, with the stock ones they have.
+    pub(crate) material_swaps: BTreeSet<(String, String)>,
+    /// How a PC material uses the depth buffer, and the materials given that.
+    pub(crate) pc_depth: HashMap<NodeId, u32>,
+    pub(crate) depth_kept: i32,
+    /// Materials without the alpha test their template has.
+    pub(crate) not_alpha_tested: HashSet<NodeId>,
 
     pub(crate) done: HashSet<NodeId>,
     pub(crate) mip_drop: HashMap<String, i32>,
     pub(crate) techset_swaps: Ordered<String, String>,
     pub(crate) missing_images: Vec<MissingImage>,
+    /// The magenta stand-ins made, a flat picture each until a material shows it is read
+    /// as a cube.
+    pub(crate) magenta_images: HashSet<NodeId>,
     pub(crate) unreadable: Vec<String>,
     pub(crate) magenta_materials: Vec<String>,
     pub(crate) invisible_materials: Vec<String>,
@@ -221,6 +255,10 @@ pub struct Porter<'a> {
     /// Some aren't 16-bit PCM.
     pub(crate) compressed_sounds: bool,
     pub(crate) stock_techniques: Option<HashMap<String, Vec<Option<NodeId>>>>,
+    /// Shader set name -> the name hashes of the material constants its shaders read.
+    pub(crate) shader_constants: HashMap<String, BTreeSet<u32>>,
+    /// Materials given constants, and how many.
+    pub(crate) constants_filled: (i32, usize),
     pub(crate) techset_has_cache: BTreeMap<(String, i32), Option<bool>>,
     /// Asset list Entries made here.
     pub(crate) extra_assets: Vec<NodeId>,
@@ -246,7 +284,7 @@ impl AsMut<Store> for Porter<'_> {
 
 // Every Struct, Array, Leaf and PtrList the writer will write: those the asset list holds
 // and those reached only through a pointer back to earlier data, each once.
-fn reach(st: &mut Store, roots: Vec<Option<NodeId>>) -> Result<Vec<NodeId>> {
+pub(crate) fn reach(st: &mut Store, roots: Vec<Option<NodeId>>) -> Result<Vec<NodeId>> {
     let mut seen: HashSet<NodeId> = HashSet::new();
     let mut stack = roots;
     let mut out = Vec::new();
@@ -421,7 +459,9 @@ fn next_ambient_play(text: &str, from: usize) -> Option<(usize, usize, usize, us
     let mut i = b.partition_point(|&(at, _)| at < from);
     while i < b.len() {
         let at = b[i].0;
-        if text[at..].starts_with(CALL) && (i == 0 || !word_char(b[i - 1].1)) {
+        // (Names in scripts are read in any case.)
+        let called = text.as_bytes()[at..].get(..CALL.len()).is_some_and(|c| c.eq_ignore_ascii_case(CALL.as_bytes()));
+        if called && (i == 0 || !word_char(b[i - 1].1)) {
             let mut j = i + CALL.chars().count();
             while j < b.len() && regex_space(b[j].1) {
                 j += 1;
@@ -492,7 +532,10 @@ impl<'a> Porter<'a> {
         let mut p = Porter {
             st,
             breakables: Vec::new(),
+            carried_scripts: Vec::new(),
             destructible_aliases: Vec::new(),
+            carried_aliases: Vec::new(),
+            carried_materials: Vec::new(),
             map_name: String::new(),
             warnings: Vec::new(),
             p: rules::pc()?,
@@ -516,13 +559,25 @@ impl<'a> Porter<'a> {
             stock_models: Ordered::new(),
             stock_aliases: Ordered::new(),
             stock_streamed: Ordered::new(),
+            stock_drawn: BTreeMap::new(),
+            stock_usual: BTreeMap::new(),
+            pc_material_sets: HashMap::new(),
+            given_techsets: HashMap::new(),
             templates: BTreeMap::new(),
             lightmap_templates: Ordered::new(),
             material_templates: Ordered::new(),
+            templates_drawing: Ordered::new(),
+            templates_ordered: Ordered::new(),
+            pc_techsets: HashMap::new(),
+            material_swaps: BTreeSet::new(),
+            pc_depth: HashMap::new(),
+            depth_kept: 0,
+            not_alpha_tested: HashSet::new(),
             done: HashSet::new(),
             mip_drop: HashMap::new(),
             techset_swaps: Ordered::new(),
             missing_images: Vec::new(),
+            magenta_images: HashSet::new(),
             unreadable: Vec::new(),
             magenta_materials: Vec::new(),
             invisible_materials: Vec::new(),
@@ -549,6 +604,8 @@ impl<'a> Porter<'a> {
             encode_seconds: 0.0,
             compressed_sounds: false,
             stock_techniques: None,
+            shader_constants: HashMap::new(),
+            constants_filled: (0, 0),
             techset_has_cache: BTreeMap::new(),
             extra_assets: Vec::new(),
             moved_images: Vec::new(),
@@ -686,7 +743,14 @@ impl<'a> Porter<'a> {
             if let Some(ts) = deref_struct(self.st, ts)?
                 && let Some(tn) = asset_name(self.st, ts)
             {
-                self.material_templates.find_or_add(without_commas(&tn), v);
+                let tn = without_commas(&tn);
+                if let Some(state) = drawn_state(self.st, v, 33) {
+                    self.templates_drawing.find_or_add((tn.clone(), state), v);
+                    let info = self.st.sub(v, "info")?;
+                    let solid = self.st.int(info, "sortKey")? < LIT_DECAL;
+                    self.templates_ordered.find_or_add((tn.clone(), state, solid), v);
+                }
+                self.material_templates.find_or_add(tn, v);
             }
         }
         Ok(())
@@ -918,6 +982,7 @@ impl<'a> Porter<'a> {
         });
         self.stock_effects()?;
         self.add_destructible_aliases()?;
+        self.drop_unplayable_aliases()?;
         self.stock_sounds()?;
         self.stock_anims()?;
         self.stock_model_swap()?;
@@ -952,6 +1017,7 @@ impl<'a> Porter<'a> {
         if !self.breakables.is_empty() {
             self.add_breakables()?;
         }
+        self.add_scripts()?;
         if self.from_game != 0 {
             self.say(&format!("  {} pictures come from the PC game's own .iwd files", self.from_game))?;
         }
@@ -968,6 +1034,15 @@ impl<'a> Porter<'a> {
             self.say(&format!(
                 "  {} materials drawn two-sided as on the PC (the stock render state they take culls back faces)",
                 self.two_sided
+            ))?;
+        }
+        if self.depth_kept != 0 {
+            self.say(&format!("  {} materials use the depth buffer as on the PC, not as their stock state does", self.depth_kept))?;
+        }
+        if self.constants_filled.0 != 0 {
+            self.say(&format!(
+                "  {} materials given the {} constants their stock shader sets read and they lacked",
+                self.constants_filled.0, self.constants_filled.1
             ))?;
         }
         if self.dxn_count != 0 {
@@ -1044,9 +1119,15 @@ impl<'a> Porter<'a> {
             );
             self.warn(&line)?;
         }
-        let mut swaps: Vec<(String, String)> = self.techset_swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
-        swaps.sort();
+        // (What the materials took, and the sets none took.)
+        let mut swaps = std::mem::take(&mut self.material_swaps);
+        let taken: BTreeSet<String> = swaps.iter().map(|(a, _)| a.clone()).collect();
+        swaps.extend(self.techset_swaps.iter().filter(|(a, _)| !taken.contains(*a)).map(|(a, b)| (a.clone(), b.clone())));
         for (a, b) in swaps {
+            // (the same set under the name this game has it by: nothing is missing)
+            if b == crate::materials::own_name(&a) {
+                continue;
+            }
             if self.is_tools_techset(&a)? {
                 if self.hides(&a, &b)? {
                     continue;
@@ -1260,9 +1341,12 @@ impl<'a> Porter<'a> {
         if shared != 0 {
             self.say(&format!("  {shared} pointers into another element's material list pointed at the material"))?;
         }
-        // Name-only assets of other kinds too once nothing holds them any more.
-        let objs = collect(self.st, Roots::Entries(&ents))?;
+        // Name-only assets of other kinds too once nothing holds them any more. What only
+        // pointers hold (a material whose effect was left out) has such pointers as well.
+        let mut objs = collect(self.st, Roots::Entries(&ents))?;
         let held: HashSet<NodeId> = objs.iter().copied().collect();
+        let roots = ents.iter().map(|&e| self.st.entry(e).asset).collect();
+        objs.extend(reach(self.st, roots)?.into_iter().filter(|o| !held.contains(o)));
         let mut types: BTreeMap<String, i32> = BTreeMap::new();
         let mut count = 0;
         for &o in &objs {

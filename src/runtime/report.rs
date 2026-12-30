@@ -497,7 +497,7 @@ pub fn write(machine: &impl Machine) {
         s.cost_microseconds[PIPELINE] / 1000,
         s.cost_longest[PIPELINE] / 1000
     );
-    // Every one should have come out of the launcher's cache.
+    // Every one should have come out of the cache the launcher had filled.
     let [unknown, compiled, cached] = [0, 1, 2].map(|kind| SHADERS[kind].load(Ordering::SeqCst));
     let state_of_pass = s.compiled.as_deref().unwrap_or(NOT_USED);
     log_info!("report: shaders compiled before play by the launcher: %s", c_string(state_of_pass).as_c_str());

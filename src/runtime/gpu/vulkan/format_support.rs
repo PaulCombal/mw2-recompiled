@@ -40,8 +40,7 @@
 //   blitted into.
 // - Depth (shaders/src/shader_build.rs, which the launcher shares, unchanged): D24S8 where it can be
 //   drawn into and sampled, else D32S8 where it can be drawn into (Xenia takes D32S8
-//   unchecked); sampling is asked of each use instead -- a depth resolve's copy (above)
-//   and the drawn depth resolve's view.
+//   unchecked); sampling is asked of each use instead -- a depth resolve's copy (above).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::texture_convert::Convert;

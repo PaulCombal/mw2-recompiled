@@ -121,7 +121,7 @@ the title writes the height twice a frame and a read from outside sees both valu
 
 | switch | effect |
 |---|---|
-| `MW2_DUMP_SHADERS=<dir>` | every distinct shader's microcode, for `cargo xtask shaders show` and `translate-shader`; and the built-in shaders as SPIR-V, for `spirv-val`: the window's backdrop (`builtin_backdrop_vertex.spv`, `builtin_backdrop_pixel.spv`), the display's colour table (`builtin_display_table.spv`) and the drawn depth resolve's (`builtin_drawn_resolve_cover_vertex.spv`, `builtin_drawn_resolve_fetch_depth.spv`), each when it is first made |
+| `MW2_DUMP_SHADERS=<dir>` | every distinct shader's microcode, for `cargo xtask shaders show` and `translate-shader`; and the built-in shaders as SPIR-V, for `spirv-val`: the window's backdrop (`builtin_backdrop_vertex.spv`, `builtin_backdrop_pixel.spv`) and the display's colour table (`builtin_display_table.spv`), each when it is first made |
 | `MW2_DUMP_TEXTURES=<dir>` | every distinct bound texture, untiled, as PNM with each mip level, its fetch constant logged. A volume's guest bytes are written too; `MW2_DUMP_TEXTURES_AFTER=<seconds>` starts later, since a streamed texture is empty at its first bind |
 | `MW2_CHECK_TEXTURE_WATCH=1` | every answer the texture cache's memo of the write watch gives without walking the texture's pages ([textures.md](textures.md)) is followed by the walk, and a disagreement whose groups' counts have not moved is logged |
 | `MW2_CHECK_TEXTURE_PARTS=1` | every re-read in parts ([textures.md](textures.md#read-again-in-parts)) is followed by a whole read: the report counts the parts whose bytes differ with none of their pages written since (missed by the watch; each logged), those written after their read, and the bytes the copy's regions put elsewhere than the parts' bytes say, worked out from the regions as the Vulkan specification addresses a copy |
@@ -142,11 +142,11 @@ the title writes the height twice a frame and a read from outside sees both valu
 | `MW2_ANISOTROPY=<2, 4, 8 or 16>` | R | the anisotropic filtering every mipmapped texture gets at least: the title's `r_texFilterAnisoMin`, the PC game's setting, registered with it as its default. Unset or 1 is the console's, 1:1 to 4:1 as each material asks. The launcher's ANISOTROPY entry sets it in the settings file ([rendering.md](rendering.md#anisotropic-filtering)) |
 | `MW2_ARENA_MB=<n>` | R | the upload arena for constants, vertices and indices, shared by the frame slots (512) |
 | `MW2_TEXTURE_BUDGET_MB=<n>` | R | the texture cache's budget, past which it lets go of what has not been bound lately, even textures whose memory is unchanged (default half the device-local memory, within 256 MB to 2 GB) |
-| `MW2_PIPELINE_CACHE=<file>` | R | keeps the driver's compiled pipelines across runs, in place of a player's `cache/pipelines.bin` or `pipelines-scaled.bin` |
+| `MW2_PIPELINE_CACHE=<file>` | R | keeps the driver's compiled pipelines across runs, in place of the ones a player's copy keeps in `cache/` ([rendering.md](rendering.md#every-shader-compiled-before-play)); the compile pass does not read it |
 | `MW2_SHADER_CACHE=<file>` | R | records every pipeline a run needed and builds them at the next start-up |
 | `MW2_NO_PIPELINE_LIBRARIES=1` | R | builds each pipeline whole at its first draw instead of linking it from shaders compiled at load ([rendering.md](rendering.md)) |
 | `MW2_TRACE_SHADER_LOADS=1` | | each shader handed over at load (a pixel shader as it is made, a vertex shader once D3D binds it: "made" and "bound"), each distinct shader the command stream loads (an `IM_LOAD_IMMEDIATE` at address 0), and each the renderer builds at a draw ("shader drawn"), with its hash |
-| `MW2_SHADERS_COMPILED_FOR=<id>` | R | set by the launcher on a game it starts: the device the shaders were compiled for. A player's start that still finds them not fitting on that device says so and plays on, instead of starting the launcher again ([rendering.md](rendering.md#every-shader-compiled-before-play)) |
+| `MW2_SHADERS_COMPILED_FOR=<id>` | R | set by the launcher on a game it starts: the device that game's shaders were compiled for. A player's start that still finds them not fitting on that device says so and plays on, instead of starting the launcher again ([rendering.md](rendering.md#every-shader-compiled-before-play)) |
 | `MW2_TRACE_DRAWS=<n>` | | describes n draw packets in full; `MW2_TRACE_DRAWS_AFTER=<presents>` starts later |
 | `MW2_TRACE_FRAME=<n>` | | narrates n frames' render targets and resolves |
 | `MW2_TRACE_RENDER_AFTER=<frames>` | | where the traces below start, unless the walk arrives first |
@@ -175,7 +175,6 @@ What makes one build's renderer a reference for another's ([rendering.md](render
 | `MW2_TRACE_COMMANDS=<file>[:<first frame>:<frames>]` | every Vulkan call the renderer makes that creates, destroys, records or submits, one normalised line each, from that frame for that many (all of them unset) |
 | `MW2_HASH_FRAMES=1` | reads every present image back and logs `renderer: frame <n> hash <fnv64>` |
 | `MW2_DETERMINISTIC=1` | none of the renderer's decisions taken by the clock: every submission waited for before it counts as done, no shader workers or optimised links, every doomed texture destroyed at once, no GPU timing |
-| `MW2_FORCE_INSTANCE_DEPTH_RESOLVE=1` | resolves a multisampled depth surface by a rendering instance where a draw would |
 | `MW2_IN_PLACE_ANY=1` | offers every single-sampled depth pass for drawing in place, not only the shadow maps the title's memory names, which a replay has none of |
 | `MW2_IN_PLACE_ROW0=1` | draws in place only the passes whose copy lands at the texture's row 0: with `RADV_DEBUG=nohiz`, bit-exact with `MW2_IN_PLACE=0` |
 | `MW2_FORCE_IN_PLACE_AS_QUEUED=1` | every pass waiting to be drawn in place drawn into EDRAM and copied, as when the rule refuses it |

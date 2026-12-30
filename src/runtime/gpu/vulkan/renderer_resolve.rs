@@ -502,8 +502,6 @@ impl Resolves {
             // SAFETY: the caller's; the copy's attachment view is of both aspects.
             unsafe {
                 targets.resolve_depth_into(
-                    vk,
-                    f,
                     from,
                     rect.offset,
                     width,

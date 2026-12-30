@@ -35,9 +35,8 @@ use mw2_shaders::marker::{self, ModGame};
 // This game, as MW2_MODS names it ("name:sp", "name:mp").
 const THIS_GAME: ModGame = if cfg!(mw2_title_mp) { ModGame::Multiplayer } else { ModGame::Campaign };
 
-fn named(game: ModGame) -> Vec<Mod> {
-    let Some(list) = env::text(c"MW2_MODS") else { return Vec::new() };
-    marker::mod_folders(&files::game_root(), list.to_bytes(), game)
+fn named() -> Vec<Mod> {
+    shader_folders(&files::game_root())
         .into_iter()
         .map(|folder| Mod { name: c_string(folder.file_name().unwrap_or_default().as_encoded_bytes()), folder })
         .collect()
@@ -49,7 +48,7 @@ fn named(game: ModGame) -> Vec<Mod> {
 pub fn mods() -> &'static [Mod] {
     static MODS: OnceLock<Vec<Mod>> = OnceLock::new();
     MODS.get_or_init(|| {
-        let mods = named(THIS_GAME);
+        let mods = named();
         if let Some(list) = env::text(c"MW2_MODS") {
             for (name, game) in marker::mod_entries(list.to_bytes()) {
                 if (game == ModGame::Both || game == THIS_GAME) && !mods.iter().any(|m| m.name.as_bytes() == name) {
@@ -68,10 +67,11 @@ pub fn mods() -> &'static [Mod] {
     })
 }
 
-/// Every mod MW2_MODS names, for either game: the shader cache holds both games' shaders,
-/// and the launcher's compile pass reads them all (shaders/src/marker.rs).
-pub fn shader_folders() -> Vec<PathBuf> {
-    named(ModGame::Both).into_iter().map(|m| m.folder).collect()
+/// The folders of the mods MW2_MODS names for this game, beside the game folder `game`:
+/// the compile pass reads their shaders too, and the marker names their files
+/// (shaders/src/marker.rs).
+pub fn shader_folders(game: &Path) -> Vec<PathBuf> {
+    env::text(c"MW2_MODS").map_or_else(Vec::new, |list| marker::mod_folders(game, list.to_bytes(), THIS_GAME))
 }
 
 // The settings file of this title.

@@ -1,31 +1,35 @@
 // Whether every shader of the game is compiled for this computer.
 //
-// The launcher's compile pass builds every shader in the game's files into the pipeline
-// cache, then writes this marker: what the cache was made for. The cache holds good while
+// The compile pass (src/runtime/compile_shaders.rs), run by each game for itself, builds every shader in the
+// game's files into its pipeline cache, then writes this marker: what the cache was made for. The cache holds good while
 // all of it still holds -- the same shader code (this build's), the same device, driver
 // and cache format, the same resolution scale (it is in the translated code), and the
 // same files of the game. Anything else and the driver would compile shaders as the game
-// meets them, which is the stutter the pass is there to remove, so the launcher runs the
-// pass again before the game starts, and a game started without the launcher starts it.
-// Each scale has a cache and a marker of its own, so a change of resolution and back finds
-// the first still compiled.
+// meets them, which is the stutter the pass is there to remove, so the launcher has the
+// pass run again before the game starts, and a game started without the launcher starts it.
+// Each game has a cache and a marker of its own (shader_build::Title), and each scale too,
+// so a change of resolution and back finds the first still compiled.
 //
-// A fingerprint is compared whole, so the launcher's pass and the game write and read it
+// A fingerprint is compared whole, so the pass and the game write and read it
 // through the same code here.
 #![allow(clippy::missing_safety_doc)]
 
 use crate::host::files;
 use crate::pipeline;
-use crate::shader_build::{BUILD_ID, cache_file};
+use crate::shader_build::{BUILD_ID, Title, cache_file};
 use ash::vk;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Beside its cache (shader_build::cache_file), for the same scale.
-pub fn marker_file(scaled: bool) -> &'static str {
-    crate::shader_build::move_former_cache();
-    if scaled { "cache/compiled-scaled.txt" } else { "cache/compiled.txt" }
+/// Beside its cache (shader_build::cache_file), for the same game and scale.
+pub fn marker_file(title: Title, scaled: bool) -> &'static str {
+    match (title, scaled) {
+        (Title::Campaign, false) => "cache/compiled-sp.txt",
+        (Title::Campaign, true) => "cache/compiled-sp-scaled.txt",
+        (Title::Multiplayer, false) => "cache/compiled-mp.txt",
+        (Title::Multiplayer, true) => "cache/compiled-mp-scaled.txt",
+    }
 }
 
 // A path's text, as std::filesystem::path::u8string gives it.
@@ -154,6 +158,19 @@ fn own_fastfile(file: &Path) -> bool {
     OWN_FASTFILES.iter().any(|name| name.as_bytes() == stem.as_slice())
 }
 
+// Which game loads a fastfile of `game/`: the multiplayer its maps (mp_...) and what else
+// it has of its own (..._mp), the campaign the rest of the disc's and the update's.
+// Neither executable names a file of the other's. One that is not the title's own is a
+// custom map's, which the multiplayer alone loads.
+fn loaded_by(file: &Path) -> Title {
+    let stem = utf8(Path::new(file.file_stem().unwrap_or_default()));
+    if !own_fastfile(file) || stem.starts_with(b"mp_") || stem.ends_with(b"_mp") {
+        Title::Multiplayer
+    } else {
+        Title::Campaign
+    }
+}
+
 // The order std::sort gives paths of one folder: their names' native characters
 // compared one by one (bytes here, UTF-16 units on Windows).
 fn native_order(path: &Path) -> Vec<u32> {
@@ -222,8 +239,8 @@ pub fn mods_own_file(path: &[u8]) -> bool {
 }
 
 /// The folders of the mods `list` (MW2_MODS) names for `game`, in its order: `mods/<name>`
-/// beside the game folder. Both: every mod named, whichever game loads it, as the shader
-/// cache holds both games' shaders. A name whose folder is not there gives none.
+/// beside the game folder. Both: every mod named, whichever game loads it. A name whose
+/// folder is not there gives none.
 pub fn mod_folders(game_folder: &Path, list: &[u8], game: ModGame) -> Vec<PathBuf> {
     let root = game_folder.parent().unwrap_or(Path::new("")).join("mods");
     let mut folders = Vec::new();
@@ -288,21 +305,29 @@ fn fastfiles_in(folder: &Path, own_only: bool) -> Vec<PathBuf> {
     files
 }
 
-/// The files the pass reads its shaders from: the fastfiles in `game` and the two
-/// executables, which carry a few of their own. The fastfiles are the game's own, from
-/// the disc and the update, unless `custom_maps` (MW2_CUSTOM_MAPS): then every one, a
-/// custom map's included. Without it the multiplayer loads no other, and the pass does
-/// not read one either. Then the fastfiles of the downloadable content (dlc_folders),
-/// and of the mods in `mods` (mod_folders), which the game loads in place of its own of
-/// the same name or as files it has not got.
-pub fn game_files(game: &Path, custom_maps: bool, mods: &[PathBuf]) -> Vec<PathBuf> {
+/// The executable a game is, which carries a few shaders of its own.
+pub fn executable(title: Title) -> &'static str {
+    match title {
+        Title::Campaign => "default.xex",
+        Title::Multiplayer => "default_mp.xex",
+    }
+}
+
+/// The files `title`'s pass reads its shaders from: the fastfiles in `game` that game
+/// loads (loaded_by), and its executable. The fastfiles are the game's own, from the disc
+/// and the update, unless `custom_maps` (MW2_CUSTOM_MAPS): then every one, a custom map's
+/// included. Without it the multiplayer loads no other, and the pass does not read one
+/// either. Then, for the multiplayer, the fastfiles of the downloadable content
+/// (dlc_folders), and those of the mods in `mods` (mod_folders, for that game), which the
+/// game loads in place of its own of the same name or as files it has not got.
+pub fn game_files(title: Title, game: &Path, custom_maps: bool, mods: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = fastfiles_in(game, !custom_maps);
-    for folder in dlc_folders(game).iter().chain(mods) {
+    files.retain(|file| loaded_by(file) == title);
+    let dlc = if title == Title::Multiplayer { dlc_folders(game) } else { Vec::new() };
+    for folder in dlc.iter().chain(mods) {
         files.extend(fastfiles_in(folder, false));
     }
-    for executable in ["default.xex", "default_mp.xex"] {
-        files.push(game.join(executable));
-    }
+    files.push(game.join(executable(title)));
     files
 }
 
@@ -331,11 +356,12 @@ fn written(metadata: &fs::Metadata) -> i64 {
 
 /// What a cache made now would be good for: a line a fact, as the marker keeps them.
 /// `scaled` is whether either scale is past 1 as the device draws them (shader_build.rs),
-/// which is what the shaders depend on, `custom_maps` and `mods` as game_files.
+/// which is what the shaders depend on, `title`, `custom_maps` and `mods` as game_files.
 ///
 /// # Safety
 /// `physical` is a physical device of `instance`.
 pub unsafe fn fingerprint(
+    title: Title,
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     scaled: bool,
@@ -355,7 +381,7 @@ pub unsafe fn fingerprint(
     text.extend_from_slice(format!("cache-format {}\n", hex(&p.pipeline_cache_uuid)).as_bytes());
     text.extend_from_slice(format!("scaled {}\n", if scaled { "yes" } else { "no" }).as_bytes());
     // A file another of the same name and size replaced has another time.
-    for file in game_files(game, custom_maps, mods) {
+    for file in game_files(title, game, custom_maps, mods) {
         let Ok(metadata) = fs::metadata(&file) else { continue };
         if !metadata.is_file() {
             continue;
@@ -386,6 +412,9 @@ pub struct Marker {
     pub device: Vec<u8>,
     /// How many the pass compiled: none on a device without pipeline libraries.
     pub shaders: u32,
+    /// Of a few of them, how many the driver found again in the cache's file once it was
+    /// written, and how many were looked up: 0 of 0 where the driver does not say.
+    pub found_again: (u32, u32),
 }
 
 // strtoul's number, as the C library reads it (unsigned long: 32 bits on Windows).
@@ -399,12 +428,17 @@ fn strtoul(text: &[u8]) -> u32 {
     unsafe { strtoul(text.as_ptr(), std::ptr::null_mut(), 10) as u32 }
 }
 
-pub fn read_marker(scaled: bool) -> Marker {
+pub fn read_marker(title: Title, scaled: bool) -> Marker {
     let mut marker = Marker::default();
-    let Ok(data) = fs::read(marker_file(scaled)) else { return marker };
+    let Ok(data) = fs::read(marker_file(title, scaled)) else { return marker };
     for line in lines(&data) {
         if let Some(count) = line.strip_prefix(b"shaders ") {
-            marker.shaders = strtoul(count);
+            // "<n>", then " found-again <n> of <n>" where the driver said.
+            let words: Vec<&[u8]> = count.split(|&byte| byte == b' ').collect();
+            marker.shaders = strtoul(words[0]);
+            if let [_, b"found-again", found, b"of", tried] = words[..] {
+                marker.found_again = (strtoul(found), strtoul(tried));
+            }
             marker.found = true; // the last line: a marker without it is not whole
             break;
         }
@@ -417,34 +451,37 @@ pub fn read_marker(scaled: bool) -> Marker {
     marker
 }
 
-/// The device the last pass of either scale was for: the newer marker's.
+/// The device the last pass was for, either game's at either scale: the newest marker's.
 pub fn last_device() -> Vec<u8> {
-    let written = |scaled: bool| fs::metadata(marker_file(scaled)).and_then(|metadata| metadata.modified()).ok();
-    let scaled = match (written(false), written(true)) {
-        (Some(plain), Some(scaled)) => scaled > plain,
-        (plain, _) => plain.is_none(),
-    };
-    read_marker(scaled).device
+    let newest = Title::BOTH
+        .into_iter()
+        .flat_map(|title| [(title, false), (title, true)])
+        .filter_map(|(title, scaled)| {
+            let written = fs::metadata(marker_file(title, scaled)).and_then(|metadata| metadata.modified()).ok()?;
+            Some((written, title, scaled))
+        })
+        .max_by_key(|&(written, ..)| written);
+    newest.map_or_else(Vec::new, |(_, title, scaled)| read_marker(title, scaled).device)
 }
 
-/// Whether the cache for `scaled` is there and its marker says it was made for exactly
+/// Whether `title`'s cache for `scaled` is there and its marker says it was made for exactly
 /// `fingerprint`; if not, in `why`, what changed, in a player's words.
-pub fn compiled(fingerprint: &[u8], scaled: bool, why: Option<&mut &'static str>) -> bool {
+pub fn compiled(title: Title, fingerprint: &[u8], scaled: bool, why: Option<&mut &'static str>) -> bool {
     let say = |text: &'static str| {
         if let Some(why) = why {
             *why = text;
         }
         false
     };
-    let marker = read_marker(scaled);
+    let marker = read_marker(title, scaled);
     if !marker.found {
-        if read_marker(!scaled).found {
+        if read_marker(title, !scaled).found {
             return say("The resolution has changed, and the shaders are made for it.");
         }
         return say("The game's shaders have not been compiled for this computer yet.");
     }
     // A device that compiles shaders only with a draw's state had none compiled.
-    if marker.shaders != 0 && !fs::metadata(cache_file(scaled)).is_ok_and(|cache| cache.is_file() && cache.len() != 0) {
+    if marker.shaders != 0 && !fs::metadata(cache_file(title, scaled)).is_ok_and(|cache| cache.is_file() && cache.len() != 0) {
         return say("The compiled shaders are missing.");
     }
     if marker.fingerprint == fingerprint {
@@ -469,17 +506,38 @@ pub fn compiled(fingerprint: &[u8], scaled: bool, why: Option<&mut &'static str>
     say("The compiled shaders are for something else.")
 }
 
-/// The pass's last step, once the cache is in place. remove_marker is its first: a pass
-/// that does not finish leaves no marker behind it.
-pub fn write_marker(fingerprint: &[u8], scaled: bool, shaders: u32) -> Result<(), Vec<u8>> {
-    let partial = format!("{}.partial", marker_file(scaled));
+/// The pass's last step, once the cache is in place. Its first is write_unfinished: a pass
+/// that does not finish leaves no whole marker behind it.
+pub fn write_marker(
+    title: Title,
+    fingerprint: &[u8],
+    scaled: bool,
+    shaders: u32,
+    found_again: (u32, u32),
+) -> Result<(), Vec<u8>> {
     let mut text = fingerprint.to_vec();
-    text.extend_from_slice(format!("shaders {shaders}\n").as_bytes());
-    if fs::write(&partial, &text).is_err() {
+    text.extend_from_slice(format!("shaders {shaders}").as_bytes());
+    if found_again.1 != 0 {
+        text.extend_from_slice(format!(" found-again {} of {}", found_again.0, found_again.1).as_bytes());
+    }
+    text.push(b'\n');
+    put_marker(title, scaled, &text)
+}
+
+/// The pass's first step: what it compiles for, without the last line that makes a marker
+/// whole. No game takes it for a pass done (read_marker), and the next pass reads from it
+/// what the cache beside it was being filled for, to go on from one stopped part way.
+pub fn write_unfinished(title: Title, fingerprint: &[u8], scaled: bool) -> Result<(), Vec<u8>> {
+    put_marker(title, scaled, fingerprint)
+}
+
+fn put_marker(title: Title, scaled: bool, text: &[u8]) -> Result<(), Vec<u8>> {
+    let partial = format!("{}.partial", marker_file(title, scaled));
+    if fs::write(&partial, text).is_err() {
         return Err(b"the list of compiled shaders could not be written".to_vec());
     }
     let from = CString::new(partial).unwrap();
-    let to = CString::new(marker_file(scaled)).unwrap();
+    let to = CString::new(marker_file(title, scaled)).unwrap();
     files::rename_file(&from, &to).map_err(|message| {
         let mut error = b"the list of compiled shaders could not be put in place: ".to_vec();
         error.extend_from_slice(&message);
@@ -488,8 +546,8 @@ pub fn write_marker(fingerprint: &[u8], scaled: bool, shaders: u32) -> Result<()
 }
 
 /// std::filesystem::remove: the file, or an empty folder of its name.
-pub fn remove_marker(scaled: bool) {
-    files::remove_file(&CString::new(marker_file(scaled)).unwrap());
+pub fn remove_marker(title: Title, scaled: bool) {
+    files::remove_file(&CString::new(marker_file(title, scaled)).unwrap());
 }
 
 // The fingerprint's lines but those whose key is in `left_out`.

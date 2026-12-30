@@ -1,8 +1,7 @@
 // The launcher's entry, and the launcher: its window (window.rs, drawn by ui.rs and
 // preview.rs with the draw list of draw.rs, atlas.rs and present.rs, read through
-// input.rs) and its terminal modes (terminal.rs); the compile pass (precompile.rs), on the
-// crate the game builds its shaders with, so both build every shader the same way, and on
-// the zone reader (zone/, the mw2-zone crate), which reads the game's shaders out; the
+// input.rs) and its terminal modes (terminal.rs); the shaders compiled before a game is
+// played (precompile.rs), by the game itself, started for that; the
 // install (setup.rs, with its download, download.rs), on the crate the game and cargo
 // xtask read the disc and the update with; the self-update (update.rs, which reads a
 // release's description with the package's library, release.rs); the settings
@@ -57,6 +56,5 @@ use std::ffi::{c_char, c_int};
 
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
-    mw2_shaders::set_log(precompile::log);
     terminal::run(argc, argv)
 }

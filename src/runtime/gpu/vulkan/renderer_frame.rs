@@ -1145,9 +1145,6 @@ impl Frame for FrameView<'_> {
         c.current_width = width;
         c.current_height = height;
     }
-    fn reset_bound(&mut self) {
-        self.core.bound = Bound::default();
-    }
     fn in_place_open(&self) -> bool {
         self.core.in_place_open
     }
@@ -1165,15 +1162,6 @@ impl Frame for FrameView<'_> {
     }
     fn setup(&self) -> Setup {
         Setup { command: self.core.setup, fence: self.core.setup_fence, queue: self.core.queue }
-    }
-    fn texture_set(&self) -> vk::DescriptorSet {
-        self.core.textures.set()
-    }
-    fn memory_set(&self) -> vk::DescriptorSet {
-        self.core.memory_set
-    }
-    fn pipeline_layout(&self) -> vk::PipelineLayout {
-        self.core.pipeline_layout
     }
     fn present_track(&mut self) -> &mut TrackedImage {
         &mut self.core.present_track[self.core.present_index as usize]

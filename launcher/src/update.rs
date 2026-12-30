@@ -94,8 +94,6 @@ pub fn newest_answer() -> String {
     if mw2_launcher::current().is_empty() {
         return "current".into();
     }
-    // An older release's cache goes to cache/ before this one writes there.
-    mw2_shaders::shader_build::move_former_cache();
     let kept = fs::read(NEWEST_FILE).ok().and_then(|bytes| Newest::read(&String::from_utf8_lossy(&bytes)));
     let newest = match kept.filter(|kept| kept.fresh(now())) {
         Some(kept) => kept,

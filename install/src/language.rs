@@ -39,6 +39,7 @@ fn archive_size(language: u32) -> Option<u32> {
     match language {
         0x01 => Some(11_832_561),        // USA/Europe
         0x02 => Some(11_832_550),        // France
+        0x04 => Some(11_832_552),        // Germany
         0x08 | 0x10 => Some(11_832_542), // Italy, Spain
         _ => None,
     }
