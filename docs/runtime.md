@@ -108,9 +108,11 @@ service bound (the title's 1000, lan's and the relay's own port), it starts
 `src/runtime/install/`). The new program binds the same ports within a second
 of its start, which can be before the old one has ended, and the title takes a
 socket it cannot receive on for a fatal error, after which it starts itself
-again. A development run only
-logs the request, since nothing tells it where the other build and its image
-are.
+again. Windows lets only the program in front put another there, and by the
+time the new one shows its window the old one's is gone: the run allows it
+ahead, while its window is still there (`hand_over_front`), as the launcher
+does before it starts a game. A development run only logs the request, since
+nothing tells it where the other build and its image are.
 
 Sys_Error, the title's way out of an error it cannot drop back from (one on
 the fastfile thread, say), works the same way: it leaves its message in the

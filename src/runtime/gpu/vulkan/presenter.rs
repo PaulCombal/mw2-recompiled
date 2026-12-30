@@ -1806,6 +1806,11 @@ impl Presenter {
                 unsafe {
                     sdl::SDL_ShowWindow(self.window);
                     sdl::SDL_RaiseWindow(self.window);
+                    // (Told at once on Windows, which refuses a program not let in front.)
+                    #[cfg(windows)]
+                    if sdl::SDL_GetWindowFlags(self.window).0 & sdl::SDL_WINDOW_INPUT_FOCUS.0 == 0 {
+                        log_warn!("vulkan: Windows did not let the window open in front");
+                    }
                 }
                 self.shown = true;
             }

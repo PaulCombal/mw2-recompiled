@@ -70,6 +70,21 @@ fn show_error(text: &str) {
     spawn::message_box(&text);
 }
 
+// Windows lets only the program in front put another there. The one this run is about to
+// start shows its window seconds from now, when this run's is gone and Windows has put
+// some other program's in front: it is allowed ahead, while this run still may.
+fn hand_over_front() {
+    #[cfg(windows)]
+    {
+        const ASFW_ANY: u32 = u32::MAX;
+        // SAFETY: a plain call; refused, the window opens behind.
+        #[allow(unsafe_code)]
+        unsafe {
+            crate::runtime::windows::AllowSetForegroundWindow(ASFW_ANY)
+        };
+    }
+}
+
 // The launcher beside this executable, left running on its own.
 fn start_launcher(arguments: &[&CStr]) -> bool {
     let Ok(launcher) = std::path::absolute(LAUNCHER) else { return false };
@@ -79,6 +94,7 @@ fn start_launcher(arguments: &[&CStr]) -> bool {
     let path = c_path(&launcher);
     let mut all = vec![path.as_c_str()];
     all.extend_from_slice(arguments);
+    hand_over_front();
     match spawn::start(&all, None) {
         Ok(()) => true,
         Err(error) => {
@@ -226,8 +242,9 @@ pub fn show_parting_error() {
 }
 
 /// What the title asked to be started in its place, by the executable's name on the
-/// disc ("default_mp.xex").
+/// disc ("default_mp.xex"). Called while this run's window is still there.
 pub fn set_next_title(xex: &CStr) {
+    hand_over_front();
     *NEXT_TITLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(xex.to_owned());
 }
 

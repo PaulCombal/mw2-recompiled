@@ -101,6 +101,8 @@ fn default_stack() -> Option<usize> {
 /// The program beside the launcher, by its absolute path, started with these variables
 /// set; SDL's words when it cannot be.
 pub fn start(program: &Path, set: &[(&str, &[u8])]) -> Result<(), String> {
+    #[cfg(windows)]
+    crate::single::system::hand_over_front();
     let path = std::path::absolute(program).unwrap_or_else(|_| program.to_path_buf());
     let path = CString::new(crate::boundary::utf8(&path)).map_err(|_| "a zero byte in the path".to_string())?;
     let mut args: [*const c_char; 2] = [path.as_ptr(), ptr::null()];

@@ -193,6 +193,7 @@ unsafe extern "system" {
     pub fn SetEnvironmentVariableA(name: *const c_char, value: *const c_char) -> c_int;
     pub fn GetEnvironmentStringsA() -> *mut c_char;
     pub fn FreeEnvironmentStringsA(block: *mut c_char) -> c_int;
+    pub fn AllowSetForegroundWindow(process: u32) -> c_int;
     pub fn RegisterRawInputDevices(devices: *const RawInputDevice, count: u32, size: u32) -> c_int;
     pub fn GetRawInputData(input: Handle, command: u32, data: *mut c_void, size: *mut u32, header_size: u32) -> u32;
     pub fn DefWindowProcW(window: Handle, message: u32, word: usize, long: isize) -> isize;

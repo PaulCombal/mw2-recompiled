@@ -137,11 +137,16 @@ pub mod system {
         held.claimed
     }
 
-    pub fn wake() {
-        // Only the program in front may put another there, and a start the player made
-        // is: it hands the place over.
-        // SAFETY: plain calls; the event is ours.
+    /// Only the program in front may put another there, and a start the player made is: it
+    /// hands the place over, to the launcher already open or to a game about to start,
+    /// whose window comes when this one's is gone.
+    pub fn hand_over_front() {
+        // SAFETY: a plain call.
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+
+    pub fn wake() {
+        hand_over_front();
         let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if held.wake == 0 {
             held.wake = wakeup();
