@@ -214,7 +214,7 @@ mapped over the same pages ([runtime.md](runtime.md)).
 (skinning among others) with the VMX128 `vpkd3d128`/`vupkd3d128` instructions,
 in formats upstream XenonRecomp does not implement.
 XenonRecomp-rs adds type 2 -- three 10-bit signed normalised
-components with `w` in the top two bits, laid out like D3DCOLOR; like that case
+components, `x` in the lowest bits, and an unsigned `w` in the top two; like D3DCOLOR,
 the instruction only moves each field into the mantissa of `3.0f`, and the
 caller's multiply-add by `(511 * 2^-22, -3.0)` finishes it, which is why full
 scale is 511 -- and the `float16_2` pack.
